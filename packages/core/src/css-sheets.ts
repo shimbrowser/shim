@@ -23,6 +23,7 @@
 // teardown (style-mirror.ts; scripts/strict-csp-css-harness).
 import type { Spec } from './types';
 import { syncStyleMirror, syncStyleOwner } from './style-mirror';
+import { restyleCssBody } from './inject-kinds';
 
 // This engine instance's id on the elements it owns. Random per module
 // instance: two worlds loading the same bundle get different ids.
@@ -38,6 +39,36 @@ const INSTANCE_ID = Math.random().toString(36).slice(2, 10) || '0';
 // far more specific. Multiple `@layer shim { … }` blocks merge by name into
 // the one layer, so each rule keeps its own removable text node (teardown is
 // unchanged) while all of them share the layer's precedence.
+
+// Nothing a shim supplies is ever written into generated CSS as it came. A rule, shim or
+// pack id can carry CSS syntax, so every token the engine puts in a selector or an attribute
+// value comes through `safeToken`: a plain token (letters, digits, `_`, `-`) stands for
+// itself, and anything else becomes an opaque one derived from a hash of it, so the same
+// input is the same token everywhere and no input can end a string, open a block or add a
+// declaration. `cssAttrValue` is for the few selectors that name an id directly.
+export function safeToken(raw: string): string {
+  if (/^[A-Za-z0-9_-]+$/.test(raw)) return raw;
+  let h = 0x811c9dc5;
+  for (let i = 0; i < raw.length; i++) { h ^= raw.charCodeAt(i); h = Math.imul(h, 0x01000193) >>> 0; }
+  let g = 0x2545f491;
+  for (let i = raw.length - 1; i >= 0; i--) { g ^= raw.charCodeAt(i); g = Math.imul(g, 0x85ebca6b) >>> 0; }
+  return `shim-x${h.toString(36)}${g.toString(36)}${raw.length.toString(36)}`;
+}
+// Escapes by code point (the `u` flag), so a supplementary character is one escape. A lone surrogate has no
+// CSS spelling at all (the parser reads it as U+FFFD), which is why nothing selects an element by an escaped
+// id any more: `findStyleById` compares the attribute's string. This stays for a selector built on a safe token.
+export function cssAttrValue(raw: string): string {
+  return raw.replace(/[^A-Za-z0-9_-]/gu, (c) => `\\${c.codePointAt(0)?.toString(16) ?? '0'} `);
+}
+
+// The <style data-shim="id"> for an id, found by comparing the attribute as a string: no selector, so whatever
+// characters an id holds (a supplementary character, a lone surrogate, CSS syntax) it is found exactly.
+export function findStyleById(id: string): HTMLStyleElement | null {
+  for (const el of Array.from(document.querySelectorAll('style[data-shim]'))) {
+    if (el instanceof HTMLStyleElement && el.getAttribute('data-shim') === id) return el;
+  }
+  return null;
+}
 const SHIM_LAYER = 'shim';
 function layered(cssText: string): string {
   return `@layer ${SHIM_LAYER} { ${cssText} }\n`;
@@ -53,7 +84,7 @@ export function cssPriorityOf(spec: Spec): number {
 }
 
 export function injectStyle(id: string, css: string): void {
-  if (!css || document.querySelector(`style[data-shim="${id}"]`)) return;
+  if (!css || findStyleById(id)) return;
   const style = document.createElement('style');
   style.setAttribute('data-shim', id);
   style.textContent = css;
@@ -119,7 +150,8 @@ function ensureTier1Sheet(priority: number): HTMLStyleElement {
 // priority — e.g. two rules of one shim) rules append, keeping authoring
 // order. Priority is assigned in main (user shims > platform fixtures; among
 // user shims, the one higher in the sidebar list) and threaded in via the spec.
-export function injectTier1Rule(token: string, cssBody: string, priority = 0): void {
+export function injectTier1Rule(rawToken: string, cssBody: string, priority = 0): void {
+  const token = safeToken(rawToken);
   const text = layered(`[data-shim-css~="${token}"] { ${cssBody} }`);
   const existing = tier1RuleNodes.get(token);
   if (existing && existing.priority === priority && existing.node.parentNode) {
@@ -143,7 +175,8 @@ export function firstGreaterIndex(priorities: number[], priority: number): numbe
   }
   return priorities.length;
 }
-export function removeTier1Rule(token: string): void {
+export function removeTier1Rule(rawToken: string): void {
+  const token = safeToken(rawToken);
   const entry = tier1RuleNodes.get(token);
   if (!entry) return;
   const owner = entry.node.parentNode;
@@ -154,24 +187,24 @@ export function removeTier1Rule(token: string): void {
   if (owner instanceof HTMLStyleElement && !owner.firstChild) owner.remove();
   syncStyleOwner(owner);
 }
-export function tagElement(el: Element, token: string): void {
+export function tagElement(el: Element, rawToken: string): void {
+  const token = safeToken(rawToken);
   const current = el.getAttribute('data-shim-css') || '';
   const tokens = current.split(/\s+/).filter(Boolean);
   if (tokens.includes(token)) return;
   tokens.push(token);
   el.setAttribute('data-shim-css', tokens.join(' '));
 }
-export function stripToken(el: Element, token: string): void {
+export function stripToken(el: Element, rawToken: string): void {
+  const token = safeToken(rawToken);
   const current = el.getAttribute('data-shim-css') || '';
   const tokens = current.split(/\s+/).filter((t) => t && t !== token);
   if (tokens.length) el.setAttribute('data-shim-css', tokens.join(' '));
   else el.removeAttribute('data-shim-css');
 }
-const toKebab = (s: string): string => s.replace(/[A-Z]/g, (c) => '-' + c.toLowerCase());
 export function cssBodyFromProps(props?: Record<string, string>): string {
-  return Object.entries(props || {})
-    .map(([k, v]) => `${toKebab(k)}: ${v} !important;`)
-    .join(' ');
+  // An unsupported value type renders nothing: the policy scans this same string (restyleCssBody).
+  return restyleCssBody(props) ?? '';
 }
 
 // Tier-4 `replace-root` machinery. Distinct attr + sheet from Tier-1 because
@@ -189,7 +222,8 @@ function ensureReplaceRootSheet(): HTMLStyleElement {
   (document.head || document.documentElement).appendChild(sheet);
   return sheet;
 }
-export function injectReplaceRootRule(token: string): void {
+export function injectReplaceRootRule(rawToken: string): void {
+  const token = safeToken(rawToken);
   if (replaceRootRuleNodes.has(token)) return;
   // The `:not([data-shim-mounted~="..."])` clause keeps the handler's own
   // mounted output visible; without it the children-hide rule would also
@@ -203,7 +237,11 @@ export function injectReplaceRootRule(token: string): void {
   replaceRootRuleNodes.set(token, node);
   syncStyleMirror(sheet);
 }
-export function removeReplaceRootRule(token: string): void {
+export function removeReplaceRootRule(rawToken: string): void {
+  removeReplaceRootKey(safeToken(rawToken));
+}
+// Takes a key as stored: never sanitised again (a combined key such as `<token>::env` is not a token).
+function removeReplaceRootKey(token: string): void {
   const node = replaceRootRuleNodes.get(token);
   if (!node) return;
   const owner = node.parentNode;
@@ -220,8 +258,12 @@ export function removeReplaceRootRule(token: string): void {
 // while a route is mounted is what makes the two paths render identically.
 // NOT applied for the `replace-root` kind — an in-place region replacement is
 // supposed to live in the site's layout context; a route page replaces it.
-export function injectRouteEnvRule(token: string): void {
-  const key = `${token}::env`;
+// One key for the route's environment rule, used by insert and delete alike.
+// Exported so a harness can hold insert and delete to it.
+export const envKey = (rawToken: string): string => `${safeToken(rawToken)}::env`;
+export function injectRouteEnvRule(rawToken: string): void {
+  const token = safeToken(rawToken);
+  const key = envKey(rawToken);
   if (replaceRootRuleNodes.has(key)) return;
   const text =
     layered(`html:has(> body[data-shim-replace-root~="${token}"]) { margin: 0 !important; padding: 0 !important; font-size: 16px !important; background: #fff !important; }`) +
@@ -233,23 +275,26 @@ export function injectRouteEnvRule(token: string): void {
   syncStyleMirror(sheet);
 }
 export function removeRouteEnvRule(token: string): void {
-  removeReplaceRootRule(`${token}::env`);
+  removeReplaceRootKey(envKey(token));
 }
-export function tagReplaceRootAnchor(el: Element, token: string): void {
+export function tagReplaceRootAnchor(el: Element, rawToken: string): void {
+  const token = safeToken(rawToken);
   const current = el.getAttribute('data-shim-replace-root') || '';
   const tokens = current.split(/\s+/).filter(Boolean);
   if (tokens.includes(token)) return;
   tokens.push(token);
   el.setAttribute('data-shim-replace-root', tokens.join(' '));
 }
-export function stripReplaceRootToken(el: Element, token: string): void {
+export function stripReplaceRootToken(el: Element, rawToken: string): void {
+  const token = safeToken(rawToken);
   const current = el.getAttribute('data-shim-replace-root') || '';
   const tokens = current.split(/\s+/).filter((t) => t && t !== token);
   if (tokens.length) el.setAttribute('data-shim-replace-root', tokens.join(' '));
   else el.removeAttribute('data-shim-replace-root');
 }
-export function tagMountedNode(node: Node, token: string): void {
+export function tagMountedNode(node: Node, rawToken: string): void {
   if (!(node instanceof Element)) return;
+  const token = safeToken(rawToken);
   const current = node.getAttribute('data-shim-mounted') || '';
   const tokens = current.split(/\s+/).filter(Boolean);
   if (tokens.includes(token)) return;

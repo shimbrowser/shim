@@ -5,7 +5,7 @@
 // levels and arguments as the PageHost reports them, and the handler source
 // a host evaluates in the engine world. Pure.
 
-import { handlerExpressionSource } from './handler-source';
+import { handlerExpressionSource, safeSourceUrl, selfContainedProblem } from './handler-source';
 
 /**
  * A CDP RemoteObject's value as returnByValue hands it back. JSON can't hold
@@ -84,5 +84,27 @@ export function formatConsoleArg(arg: RemoteValue): string {
  * `// comment` can't swallow the closing paren (the pragma must end its line).
  */
 export function handlerSource(source: string, ruleKey: string, name: string): string {
-  return `${handlerExpressionSource(source)}\n//# sourceURL=shim://patches/${ruleKey}/handlers/${name}.js\n`;
+  // The expression is placed in text this host evaluates, so it must be self-contained in the shape it is evaluated in
+  // (handler-source.ts): a source that could close its parenthesis early is refused, not run.
+  const escape = selfContainedProblem('inline', source);
+  if (escape) throw new Error(`handler "${name}" ${escape}`);
+  return `${handlerExpressionSource(source)}\n//# sourceURL=${safeSourceUrl(`shim://patches/${ruleKey}/handlers/${name}.js`)}\n`;
+}
+
+/**
+ * The text to evaluate for a handler, or the failure to report instead. A source that does not parse, or that parses only
+ * by leaving its wrapper, is never evaluated: it takes the same path as one the page's own compile rejects (the host logs
+ * the compile failure in the page and skips the handler, so the engine reports it as unknown).
+ */
+export function compiledHandler(source: string, ruleKey: string, name: string): { code: string } | { failure: string } {
+  try {
+    return { code: handlerSource(source, ruleKey, name) };
+  } catch (err) {
+    return { failure: err instanceof Error ? err.message : String(err) };
+  }
+}
+
+/** The page-side line a host logs for a handler that failed to compile, the same message the browser's preload logs. */
+export function compileFailureExpression(name: string, detail: string): string {
+  return `console.error(${JSON.stringify(`[shim] failed to compile inline handler "${name}"`)}, ${JSON.stringify(detail)})`;
 }

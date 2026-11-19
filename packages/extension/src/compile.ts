@@ -8,7 +8,7 @@
 // from the evaluator, which a harness can supply.
 
 import type * as Core from '@shimbrowser/core';
-import { handlerExpressionSource, moduleToExpression } from '@shimbrowser/core/handler-source';
+import { handlerExpressionSource, moduleToExpression, safeSourceUrl, selfContainedProblem } from '@shimbrowser/core/handler-source';
 
 type PatchBundle = Parameters<typeof Core.run>[0];
 export type HandlerMap = NonNullable<PatchBundle['handlers']>;
@@ -23,7 +23,7 @@ export interface CompileProblem {
 export function handlerSourceFor(moduleSource: string, shimId: string, name: string): string {
   // `sourceURL` runs to end of line, and the expression wrap already puts
   // its closer on its own line; the pragma then gets a line of its own.
-  return `${handlerExpressionSource(moduleToExpression(moduleSource, 'isolated'))}\n//# sourceURL=shim://patches/${shimId}/handlers/${name}.js\n`;
+  return `${handlerExpressionSource(moduleToExpression(moduleSource, 'isolated'))}\n//# sourceURL=${safeSourceUrl(`shim://patches/${shimId}/handlers/${name}.js`)}\n`;
 }
 
 // Indirect eval: global, sloppy, so the module wrapper's `typeof require`
@@ -43,6 +43,13 @@ export function compileHandlers(
   const problems: CompileProblem[] = [];
   for (const [name, moduleSource] of Object.entries(modules)) {
     let value: unknown;
+    // The module is placed inside the wrapper this host evaluates, so it is proven self-contained first (a source that
+    // could close the wrapper early is refused, not evaluated). A host that can't construct functions can't check.
+    const escape = selfContainedProblem('module', moduleSource);
+    if (escape) {
+      problems.push({ name, error: `SyntaxError: source ${escape}` });
+      continue;
+    }
     try {
       value = evaluate(handlerSourceFor(moduleSource, shimId, name));
     } catch (err) {

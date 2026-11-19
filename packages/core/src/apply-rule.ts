@@ -18,6 +18,7 @@ import { trimStackForEvent } from './engine-internal';
 import {
   injectTier1Rule, removeTier1Rule, tagElement, stripToken, cssPriorityOf,
   removeReplaceRootRule, stripReplaceRootToken,
+  safeToken,
 } from './css-sheets';
 import { desiredSequence, REORDER_SIBLING_CAP } from './layout-kinds';
 import { dispatchMutation, injectStripNotes } from './dispatch-mutation';
@@ -186,7 +187,9 @@ export function applyRule(
   const relativeMut = (rule.mutations || []).find(
     (m) => m.kind === 'reorder' && (m.before !== undefined || m.after !== undefined),
   );
-  const relativeBase = `shim-${spec.id}-${rule.id}-reorder`;
+  // Made of plain characters, so every index token built on it is itself (safeToken keeps a plain
+  // token as it is) and the stale-token prefix test below sees what the stamp wrote.
+  const relativeBase = safeToken(`shim-${spec.id}-${rule.id}-reorder`);
   const relativeTokens = new Set<string>();
   const stripStaleIndexTokens = (child: Element, keep: string): void => {
     const attr = child.getAttribute('data-shim-css') || '';
@@ -600,7 +603,7 @@ export function applyRule(
     // elements that aren't this rule's anchors — swept independently.
     for (const token of relativeTokens) {
       removeTier1Rule(token);
-      for (const el of Array.from(document.querySelectorAll(`[data-shim-css~="${token}"]`))) {
+      for (const el of Array.from(document.querySelectorAll(`[data-shim-css~="${safeToken(token)}"]`))) {
         stripToken(el, token);
       }
     }

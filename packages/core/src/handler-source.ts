@@ -21,8 +21,78 @@ const MODULE_SUFFIX = ';\n';
  * which runs to end-of-line (the `//# sourceURL=` trap) and
  * would swallow a closer on the same line, so the handler never compiles.
  */
+/**
+ * A URL as it may stand in a `//# sourceURL=` pragma. The pragma is a line comment, so any text of a shim's (a handler
+ * name, a rule or spec id) that holds a line terminator (\n, \r, U+2028, U+2029) would end it and run what follows as
+ * code, at compile time, outside everything that guards a handler. Nothing shim-supplied is ever written into script
+ * text as it came: every character outside a small safe set is percent-encoded by code point (a lone surrogate
+ * becomes U+FFFD's encoding), so no input can end the comment, open one (`*` and `/` alone are inert on a `//` line,
+ * `*` is encoded anyway) or add a statement. `:` and `/` stay, so `shim://patches/<id>/handlers/<name>.js` keeps its shape.
+ */
+export function safeSourceUrl(url: string): string {
+  let out = '';
+  for (const ch of url) {
+    if (/^[A-Za-z0-9:/._~-]$/.test(ch)) { out += ch; continue; }
+    const code = ch.codePointAt(0) ?? 0;
+    if (code >= 0xd800 && code <= 0xdfff) { out += '%EF%BF%BD'; continue; }
+    out += encodeURIComponent(ch).replace(/[!'()*]/g, (c) => `%${c.charCodeAt(0).toString(16).toUpperCase()}`);
+  }
+  return out;
+}
+
 export function handlerExpressionSource(expression: string): string {
   return `(${expression}\n)`;
+}
+
+// --- the one shape a handler's source is placed in, and the proof it cannot leave it ----------------------------------
+// A handler's source is shim code, and every host places it inside registration text it generates: a module's
+// source as the body of `(function (module, exports, __noRequire, __filename, __dirname) {…})`, an inline expression
+// as `(function (__noRequire, __filename, __dirname) { return (SRC\n); })`. Compiling is meant to be inert (nothing
+// of the handler runs until it is taken), and that holds only if the source cannot close the wrapper early:
+// `}); evil(); (function () {` parses inside the whole text, and `evil()` then runs at compile.
+//
+// INVARIANT. The wrapper is built from `handlerFunctionBody(shape, source)` here, and a source is accepted only if
+// `new Function(...params, body)` accepts that SAME body. The Function constructor parses its body as a
+// FunctionBody on its own, so a body it accepts is a balanced FunctionBody: every brace, string, template, regular
+// expression and comment inside it opens and closes inside it, and it can end with nothing open. Placed between the
+// wrapper's own `{` and `}` it therefore adds exactly one function body and cannot terminate the construct around it.
+// What it contains is then only ever run when the function is called. HTML-style comment tokens (`<!--`, and `-->` at
+// the start of a line) are NOT refused: the text is placed in a classic script exactly as the Function constructor
+// parses it (both are the sloppy Script grammar, where Annex B reads them as single-line comments, and the same text
+// opens its first line after a newline in both), so a source that uses one parses to the same tokens in the wrapper and
+// the validation; what such a comment swallows is the rest of its own line in both. A leading hashbang is refused: it
+// is only legal at the start of a script, so it could parse in one place and not the other. Nothing is normalised.
+// The check CONSTRUCTS a function and never calls it, so nothing of the handler runs while it is validated.
+export type HandlerShape = 'module' | 'inline';
+
+export const HANDLER_SHAPE_PARAMS: Readonly<Record<HandlerShape, readonly string[]>> = {
+  module: ['module', 'exports', '__noRequire', '__filename', '__dirname'],
+  inline: ['__noRequire', '__filename', '__dirname'],
+};
+
+/** The function body a handler's source is placed in. The opener sits on the source's first line for an inline handler and
+ *  the line before it for a module, so stack line numbers match the handler's own. */
+export function handlerFunctionBody(shape: HandlerShape, source: string): string {
+  return shape === 'module' ? `\n${source}\n` : ` return (${source}\n); `;
+}
+
+/** The registration expression for a handler, built from the one shape. */
+export function handlerWrapperSource(shape: HandlerShape, source: string): string {
+  return `(function (${HANDLER_SHAPE_PARAMS[shape].join(', ')}) {${handlerFunctionBody(shape, source)}})`;
+}
+
+/** Why `source` is not self-contained in `shape` (it could leave the wrapper, or parses differently in one), else null. A host
+ *  that forbids constructing functions answers null: it cannot check, and says so by not running this. */
+export function selfContainedProblem(shape: HandlerShape, source: string): string | null {
+  if (source.startsWith('#!')) return 'starts with a hashbang, which parses differently inside a function body';
+  try {
+    // Constructed to parse, never called.
+    new Function(...HANDLER_SHAPE_PARAMS[shape], handlerFunctionBody(shape, source));
+  } catch (err) {
+    if (err instanceof EvalError) return null;
+    return `is not self-contained: ${err instanceof Error ? err.message : String(err)}`;
+  }
+  return null;
 }
 
 /** The module form a rule-local handler expression is stored in. */
@@ -242,6 +312,8 @@ export function handlerModuleProblem(moduleSource: string, probe: CompileProbe =
   if (!moduleSource.trim()) return 'is empty';
   const syntax = probe(`(function (module, exports) {\n${moduleSource}\n});`);
   if (!syntax.ok) return `does not parse as JavaScript: ${syntax.error ?? 'syntax error'}`;
+  const escape = selfContainedProblem('module', moduleSource);
+  if (escape) return escape;
   if (!MODULE_REF_RE.test(moduleSource) && !INDIRECT_MODULE_REF_RE.test(moduleSource)) {
     return 'never assigns module.exports — a handler file is `module.exports = function (ctx) { ... };`';
   }

@@ -31,7 +31,7 @@ import type {
 } from '@shimbrowser/core/page-host';
 import { DOCUMENT_TOKEN_SCRIPT, NET_ERR_ABORTED, SUPERSEDED_LOAD_GRACE_MS, sendInputCommands } from '@shimbrowser/core/page-host';
 import { pageRuntimeSource } from '@shimbrowser/core/page-runtime';
-import { remoteObjectValue, netErrorCode, consoleLevel, formatConsoleArg, handlerSource, type RemoteValue } from '@shimbrowser/core/cdp-host';
+import { remoteObjectValue, netErrorCode, consoleLevel, formatConsoleArg, compiledHandler, compileFailureExpression, type RemoteValue } from '@shimbrowser/core/cdp-host';
 import { SESSION_CAPABILITIES, UNSUPPORTED_ERROR } from './capabilities';
 import { SESSION_CLOSE_EVENT, type ToRuntime } from './messages';
 import type { SettingsTransport } from './settings';
@@ -552,13 +552,18 @@ export async function openPageHost(tabId: number, deps: PageHostDeps, options: P
       returnByValue: true,
     });
     if (reused.result.value === true) return;
+    const compiled = compiledHandler(source, ruleKey, name);
+    if ('failure' in compiled) {
+      await send('Runtime.evaluate', { expression: compileFailureExpression(name, compiled.failure), contextId });
+      return;
+    }
     try {
-      const res = await send<EvaluateResult>('Runtime.evaluate', { expression: handlerSource(source, ruleKey, name), contextId, objectGroup });
+      const res = await send<EvaluateResult>('Runtime.evaluate', { expression: compiled.code, contextId, objectGroup });
       if (res.exceptionDetails) {
         const ex = res.exceptionDetails;
         const detail = ex.exception?.description ?? ex.text;
         await send('Runtime.evaluate', {
-          expression: `console.error(${JSON.stringify(`[shim] failed to compile inline handler "${name}"`)}, ${JSON.stringify(detail)})`,
+          expression: compileFailureExpression(name, detail),
           contextId,
         });
         return;

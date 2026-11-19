@@ -28,7 +28,7 @@ import type {
   PageInputCommand, PageInputResult, DocumentStatus,
 } from '@shimbrowser/core/page-host';
 import { DOCUMENT_TOKEN_SCRIPT, NET_ERR_ABORTED, SUPERSEDED_LOAD_GRACE_MS, sendInputCommands } from '@shimbrowser/core/page-host';
-import { remoteObjectValue, netErrorCode, consoleLevel, formatConsoleArg, handlerSource } from '@shimbrowser/core/cdp-host';
+import { remoteObjectValue, netErrorCode, consoleLevel, formatConsoleArg, compiledHandler, compileFailureExpression } from '@shimbrowser/core/cdp-host';
 import { pageRuntimeSource } from './headless-page-runtime';
 import { imageSize } from './results';
 import { isRecord } from '@shimbrowser/core/is-record';
@@ -391,15 +391,20 @@ export async function attachPlaywrightPageHost(page: Page, options: PlaywrightPa
       returnByValue: true,
     });
     if (reused.result.value === true) return;
+    const compiled = compiledHandler(source, ruleKey, name);
+    if ('failure' in compiled) {
+      await cdp.send('Runtime.evaluate', { expression: compileFailureExpression(name, compiled.failure), contextId });
+      return;
+    }
     try {
-      const res = await cdp.send('Runtime.evaluate', { expression: handlerSource(source, ruleKey, name), contextId, objectGroup });
+      const res = await cdp.send('Runtime.evaluate', { expression: compiled.code, contextId, objectGroup });
       if (res.exceptionDetails) {
         const ex = res.exceptionDetails;
         const detail = ex.exception?.description ?? ex.text;
         // As the browser's preload does: the failure is logged in the page and
         // the handler is skipped, so the engine reports it as unknown.
         await cdp.send('Runtime.evaluate', {
-          expression: `console.error(${JSON.stringify(`[shim] failed to compile inline handler "${name}"`)}, ${JSON.stringify(detail)})`,
+          expression: compileFailureExpression(name, detail),
           contextId,
         });
         return;

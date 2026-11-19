@@ -7,7 +7,7 @@
 // file is the coordinator: spec setup, whole-patch CSS, the setupRule dispatch,
 // and the rule-teardown bookkeeping.
 
-import { injectStyle, firstGreaterIndex } from './css-sheets';
+import { injectStyle, firstGreaterIndex, findStyleById } from './css-sheets';
 import { syncStyleMirror } from './style-mirror';
 import { isShimOwnedElement } from './own-dom';
 import { applyRule, outputOwnerOf } from './apply-rule';
@@ -297,8 +297,8 @@ function run(patch: PatchBundle, api: CoreApi): PatchControl {
       // strict-CSP page loses the styles too.
       if (patchSheetInjected) {
         patchSheetInjected = false;
-        const patchSheet = document.querySelector(`style[data-shim="${patchSheetId}"]`);
-        if (patchSheet instanceof HTMLStyleElement) {
+        const patchSheet = findStyleById(patchSheetId);
+        if (patchSheet) {
           patchSheet.remove();
           syncStyleMirror(patchSheet);
         }

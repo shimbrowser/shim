@@ -31,7 +31,7 @@ import { referencesApiAi, apiDbConnectionNames } from './capability-refs';
 import type { Spec, Rule, Mutation, AnchorSpec } from './types';
 import { RESHAPE_ALIGN, RESHAPE_JUSTIFY } from './layout-kinds';
 import {
-  validateInjectTree, scanHtmlForActiveContent, INJECT_PLACEMENTS, INJECT_HTML_MAX_CHARS,
+  validateInjectTree, invalidPropertyNames, scanHtmlForActiveContent, INJECT_PLACEMENTS, INJECT_HTML_MAX_CHARS,
 } from './inject-kinds';
 import { validateRewriteMutation, detectTransformForm } from './rewrite-response';
 import { validateInterceptMutation } from './intercept';
@@ -527,6 +527,24 @@ function lintRedirectMutation(rid: string, mut: Mutation, errors: string[]): voi
   if (!compiled.ok) errors.push(`rule "${rid}": ${compiled.error}.`);
   if (mut.to !== undefined && !isBareHostname(mut.to)) {
     errors.push(`rule "${rid}": with "rewrite", "to" must be a bare lowercase hostname (no scheme, port or path) — leave it out to stay on the same site.`);
+  }
+}
+
+// A style or property key that is not a CSS property name is dropped when the engine builds the page (the rest of
+// the declarations still apply), and a shim that isn't trusted has the whole mutation withheld.
+function lintStyleKeys(rid: string, mut: Mutation, warnings: string[]): void {
+  const styleMaps: unknown[] = [];
+  if (mut.kind === 'restyle') styleMaps.push(mut.properties);
+  const walk = (node: unknown): void => {
+    if (!isRecord(node)) return;
+    styleMaps.push(node.style);
+    if (Array.isArray(node.children)) node.children.forEach(walk);
+  };
+  if (mut.kind === 'inject-element') walk(mut.element);
+  for (const map of styleMaps) {
+    for (const key of invalidPropertyNames(map)) {
+      warnings.push(`rule "${rid}": style key "${key}" is not a CSS property name, so that declaration is dropped (a property is a name like "color", "-webkit-line-clamp" or "--x")`);
+    }
   }
 }
 
@@ -1054,6 +1072,7 @@ function lintSpec(spec: unknown, carriedHandlers?: unknown, options: LintOptions
       }
       lintLayoutMutation(rid, mut, errors, warnings);
       lintInjectMutation(rid, mut, errors, warnings);
+      lintStyleKeys(rid, mut, warnings);
       lintRedirectMutation(rid, mut, errors);
       lintRewriteMutation(rid, mut, handlerScope, errors, warnings);
       lintInterceptMutation(rid, mut, handlerScope, errors, warnings);

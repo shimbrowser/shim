@@ -130,10 +130,20 @@
       "types": "./dist/host-match.d.ts",
       "default": "./dist/host-match.js"
     },
+    "./layout-kinds": {
+      "shim-source": "./src/layout-kinds.ts",
+      "types": "./dist/layout-kinds.d.ts",
+      "default": "./dist/layout-kinds.js"
+    },
     "./intent": {
       "shim-source": "./src/intent.ts",
       "types": "./dist/intent.d.ts",
       "default": "./dist/intent.js"
+    },
+    "./inject-kinds": {
+      "shim-source": "./src/inject-kinds.ts",
+      "types": "./dist/inject-kinds.d.ts",
+      "default": "./dist/inject-kinds.js"
     },
     "./interact": {
       "shim-source": "./src/interact.ts",
