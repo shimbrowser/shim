@@ -17,6 +17,7 @@
 //
 // Pure: no Node, no DOM.
 
+import { isFetchPermission } from './fetch-declaration';
 import type { Spec, Rule } from './types';
 import { fingerprintKind } from './managed-anchor';
 import type { ManagedFingerprint } from './managed-anchor';
@@ -64,6 +65,13 @@ const DECLARATION_NEEDS: Record<(typeof DECLARATIONS)[number], { member: PageHos
   connections: { member: 'db', what: 'remote database connections (api.db connection())' },
 };
 
+// `fetch:<host>` entries of `permissions` (D20) declare reach, which a host with
+// no grant subsystem simply doesn't hold the shim to, so they alone don't make
+// the declaration unsupported there.
+function declaredFor(field: (typeof DECLARATIONS)[number], value: unknown): unknown {
+  return field === 'permissions' && Array.isArray(value) ? value.filter((p) => !isFetchPermission(p)) : value;
+}
+
 // A declaration counts when it says something: an empty array or object is
 // what "nothing declared" looks like on the wire.
 function declares(value: unknown): boolean {
@@ -90,7 +98,7 @@ export function preflightSpec(spec: Spec, capabilities: PageHostCapabilities): P
   const members = new Set<string>(capabilities.apiMembers);
   for (const field of DECLARATIONS) {
     const need = DECLARATION_NEEDS[field];
-    if (!declares(record[field]) || members.has(need.member)) continue;
+    if (!declares(declaredFor(field, record[field])) || members.has(need.member)) continue;
     unsupported.push({
       feature: field,
       message: `the shim declares "${field}", which needs ${need.what} — not available on this host`,

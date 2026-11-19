@@ -115,6 +115,11 @@
       "types": "./dist/fetch-budget.d.ts",
       "default": "./dist/fetch-budget.js"
     },
+    "./fetch-declaration": {
+      "shim-source": "./src/fetch-declaration.ts",
+      "types": "./dist/fetch-declaration.d.ts",
+      "default": "./dist/fetch-declaration.js"
+    },
     "./fetch-policy": {
       "shim-source": "./src/fetch-policy.ts",
       "types": "./dist/fetch-policy.d.ts",

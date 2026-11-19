@@ -100,6 +100,16 @@ Don't repeat it.
   now and then (a sign-in single-sign-on bounce): it rejects with a CORS error that the
   console shows as `[site]`. Pass `redirect: 'manual'` and treat a `res.type` of
   `'opaqueredirect'` like a 5xx: wait, retry a few times, then give up on that item.
+- **Declare the hosts `api.fetch` reaches.** A shim you author may fetch any public host,
+  but a shared one is held to what it declares: its recipient's Shim refuses an undeclared
+  host (`error: 'not-declared'`), asks them before the first call to a declared one
+  (`'not-granted'` if they said no, `'no-decision'` if nobody answered), and stops a
+  redirect to a host the shim didn't declare (`'redirect-not-granted'`). Whenever a handler
+  fetches a host outside the site it runs on, add `"fetch:<host>"` to `permissions`
+  (`"fetch:api.example.com"`, or `"fetch:*.example.com"` for every subdomain, never the apex).
+  Lowercase hostname only: no scheme, port, path or bare `*`. The site itself and its
+  subdomains need no entry. Lint warns on an undeclared literal host. A plain fetch to another site needs `fetch:<host>`; a fetch that names `secrets` is authorised by the secret's own placement and needs none. A global shim can't
+  declare `fetch:` hosts yet, and Shim for Chrome doesn't enforce them.
 - **`api.ai.complete({ prompt | messages, system?, model?, maxTokens? })`** — Claude, on the
   user's own Anthropic key, which the shim never sees: `{ ok, text }`. Requires
   `"permissions": ["ai"]`; the user grants it in Shim after the commit, and until then calls

@@ -27,7 +27,8 @@
 // `syntaxProbe` (syntax-probe.ts), which gives vm.Script's diagnostics
 // without `vm`.
 
-import { referencesApiAi, apiDbConnectionNames } from './capability-refs';
+import { referencesApiAi, apiDbConnectionNames, apiFetchCalls } from './capability-refs';
+import { declaredFetchHosts, fetchPatternsCovering, fetchPermissionProblem } from './fetch-declaration';
 import type { Spec, Rule, Mutation, AnchorSpec } from './types';
 import { RESHAPE_ALIGN, RESHAPE_JUSTIFY } from './layout-kinds';
 import {
@@ -850,6 +851,9 @@ export interface LintOptions {
   // A shim being imported. The Node lint helps an author, so it stays out of an
   // import: the review card says what any handler code can do.
   imported?: boolean;
+  // The browser's own same-site test (the public-suffix list core doesn't have), for the
+  // undeclared-fetch warning. Without it, only an exact host or a subdomain counts.
+  sameSite?: (a: string, b: string) => boolean;
 }
 
 // The first rule with a mount-route mutation, or null.
@@ -859,6 +863,36 @@ function pathScopeRouteRule(spec: LintableSpec | null): string | null {
     if (rule.mutations.some((m) => isRecord(m) && m.kind === 'mount-route')) return typeof rule.id === 'string' ? rule.id : '?';
   }
   return null;
+}
+
+// The hosts the spec's own `match.hosts` entries name, without a wildcard or a port.
+function matchHostsOf(spec: LintableSpec | null): string[] {
+  const match: unknown = spec?.match;
+  const hosts: unknown = isRecord(match) ? match.hosts : undefined;
+  return (Array.isArray(hosts) ? hosts : [])
+    .filter((h): h is string => typeof h === 'string')
+    .map((h) => h.replace(/^\*\./, '').split(':')[0] ?? '')
+    .filter((h) => h !== '');
+}
+
+// Whether `host` is provably the same site as every host the shim runs on, so the
+// fetch can't be third-party on any of them. Core has no public-suffix list, so without
+// a classifier from the browser it knows only an exact host or a subdomain of a match
+// host, never a shared-suffix guess (two `co.uk` sites are not one site).
+function provablySameSite(spec: LintableSpec | null, host: string, sameSite: LintOptions['sameSite']): boolean {
+  const own = matchHostsOf(spec);
+  if (own.length === 0) return false;
+  return own.every((h) => (sameSite ? sameSite(h, host) : host === h || host.endsWith(`.${h}`)));
+}
+
+// The hostname of an http(s) URL literal, or null (a relative or computed one).
+function literalUrlHost(literal: string): string | null {
+  if (!/^https?:\/\//i.test(literal)) return null;
+  try {
+    return new URL(literal).hostname.toLowerCase();
+  } catch {
+    return null;
+  }
 }
 
 function lintSpec(spec: unknown, carriedHandlers?: unknown, options: LintOptions = {}): LintResult {
@@ -891,6 +925,16 @@ function lintSpec(spec: unknown, carriedHandlers?: unknown, options: LintOptions
     if (scoped && s?.global === true) errors.push('match.paths can\'t limit a global shim — its reach is set per site');
     if (scoped && pathScopeRouteRule(s) !== null) {
       errors.push(`match.paths can't limit a shim with a virtual route (rule "${pathScopeRouteRule(s) ?? ''}") — the route's page would be blank where the shim doesn't run`);
+    }
+  }
+
+  // `fetch:<host>` declarations (D20): a malformed one is an error, since a host
+  // that gates api.fetch would read it as declaring nothing and the shim would
+  // ship refused. The grammar's own message says what to write instead.
+  if (s && Array.isArray(s.permissions)) {
+    for (const p of s.permissions) {
+      const problem = fetchPermissionProblem(p);
+      if (problem) errors.push(`permissions: ${problem}`);
     }
   }
 
@@ -1094,6 +1138,30 @@ function lintSpec(spec: unknown, carriedHandlers?: unknown, options: LintOptions
             );
             break;
           }
+        }
+      }
+    }
+
+    // api.fetch at a literal third-party host the spec doesn't declare. An
+    // authored shim may fetch anywhere public, so this is a WARNING that makes
+    // declarations accrete: the declaration is what lets the shim keep working
+    // when it is shared and its recipient's browser holds it to what it names.
+    if (isRecord(rule.handlers) && !options.imported && s?.global !== true) {
+      const declaredHosts = declaredFetchHosts(s?.permissions);
+      const flagged = new Set<string>();
+      for (const [name, src] of Object.entries(rule.handlers)) {
+        if (typeof src !== 'string') continue;
+        // A call naming `secrets` is authorised by the placement grant, not a fetch declaration.
+        for (const call of apiFetchCalls(src)) {
+          if (call.namesSecrets) continue;
+          const host = literalUrlHost(call.host);
+          if (!host || flagged.has(host) || provablySameSite(s, host, options.sameSite)) continue;
+          if (fetchPatternsCovering(declaredHosts, host).length > 0) continue;
+          flagged.add(host);
+          warnings.push(
+            `rule "${rid}": handler "${name}" calls api.fetch at ${host}, which the spec doesn't declare — `
+            + `a browser that holds this shim to what it declares refuses it. Emit a set-permissions op adding "fetch:${host}".`,
+          );
         }
       }
     }
