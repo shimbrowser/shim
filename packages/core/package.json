@@ -314,6 +314,16 @@
       "shim-source": "./src/working-copy-wire.ts",
       "types": "./dist/working-copy-wire.d.ts",
       "default": "./dist/working-copy-wire.js"
+    },
+    "./mutation-reach": {
+      "shim-source": "./src/mutation-reach.ts",
+      "types": "./dist/mutation-reach.d.ts",
+      "default": "./dist/mutation-reach.js"
+    },
+    "./review": {
+      "shim-source": "./src/review.ts",
+      "types": "./dist/review.d.ts",
+      "default": "./dist/review.js"
     }
   },
   "files": [

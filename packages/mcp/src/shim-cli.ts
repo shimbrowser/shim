@@ -7,7 +7,8 @@
 //
 // Exit codes: 0 done; 1 the command ran and found a problem (lint errors, a
 // preview that applied nothing or reported errors, a failed launch); 2 a
-// usage error or a file it couldn't read or write.
+// usage error or a file it couldn't read or write. `shim review` has its own:
+// 0 pass, 1 flag, 2 block, 3 unreadable input (review-command.ts).
 
 import { parseArgs } from 'util';
 import * as fs from 'fs';
@@ -20,6 +21,7 @@ import { browserDataDirs, extensionIdProblem, installHost, hostStatus, SHIM_FOR_
 import { readDiscoveryFile, ensurePrivateDir, BRIDGE_DIR } from './bridge-server';
 import { VERSION } from './version';
 import { GUIDE_TOPICS, guideText, isGuideTopic } from './guide';
+import { REVIEW_EXIT, ReviewInputError, escapeForTerminal, escapeJson, formatReview, formatUpdate, reviewExitCode, reviewTarget, type ReviewRunner } from './review-command';
 
 export const USAGE = `shim — author Shim shims from the command line
 
@@ -35,6 +37,16 @@ Usage:
   shim lint <folder | file.shim> [--headless] [--json]
       spec-lint a shim folder or file. --headless also reports what headless
       mode can't run.
+
+  shim review <file.shim> [--previous <old.shim>] [--policy <policy.json>] [--json] [--all]
+      Review a .shim file (any format) statically: the secrets it reads, the
+      ways data can leave, the hosts it names against the ones it declares,
+      code that hides what it does, and its rules and permissions. With
+      --previous, review it as an update: what the new version adds. It runs
+      nothing from the file and uses no network. A filter, not a proof.
+      Exit: 0 pass, 1 flag, 2 block, 3 the input couldn't be read (or a
+      mistake in the command line). --policy swaps the verdict table;
+      --all also lists findings that don't affect the verdict.
 
   shim preview <folder> --url <url> [--screenshot <file.png>] [--selector <css>]
                [--full-page] [--visible] [--storage <file.json>] [--json]
@@ -85,6 +97,8 @@ export interface ShimCliContext {
   runBridge(): Promise<number>;
   /** What `shim extension` installs with: where things are, and the filesystem (a harness fakes it). */
   extension: ExtensionInstallContext;
+  /** `shim review`'s engine; a harness injects a fault. Default the real one. */
+  review?: ReviewRunner;
   /** The preview's settle window; default the session's. */
   previewSettleMs?: number;
 }
@@ -128,6 +142,9 @@ function parse(args: string[], options: OptionSpec, positionals: { min: number; 
   }
   const values: Record<string, string | boolean | undefined> = {};
   for (const [k, v] of Object.entries(parsed.values)) {
+    // An option that takes a value and is given an empty one (a script expanding an unset variable) is a mistake,
+    // never the same as leaving it out.
+    if (v === '' && options[k]?.type === 'string') throw new UsageError(`--${k} needs a value, and was given an empty one`);
     if (typeof v === 'string' || typeof v === 'boolean') values[k] = v;
   }
   return { values, positionals: parsed.positionals };
@@ -191,6 +208,28 @@ async function run(argv: string[], ctx: ShimCliContext): Promise<number> {
       const report = lintTarget(positionals[0] as string, { headless: values.headless === true });
       ctx.out(values.json === true ? json(report) : formatLint(report));
       return report.errors.length ? EXIT_PROBLEM : EXIT_OK;
+    }
+
+    case 'review': {
+      // Here 2 means the file was blocked and 1 that it was flagged, so nothing
+      // else may exit 1 or 2: a mistake in the command line, input that can't
+      // be read and a failure inside the reviewer all exit 3.
+      try {
+        const { values, positionals } = parse(rest, {
+          previous: { type: 'string' }, policy: { type: 'string' }, json: { type: 'boolean' }, all: { type: 'boolean' },
+        }, { min: 1, max: 1, names: 'one .shim file' });
+        const previous = str(values, 'previous');
+        const policy = str(values, 'policy');
+        const outcome = (ctx.review ?? reviewTarget)({ file: positionals[0] as string, ...(previous ? { previous } : {}), ...(policy ? { policy } : {}) });
+        const all = values.all === true;
+        if (values.json === true) ctx.out(escapeJson(json(outcome.report)));
+        else ctx.out(escapeForTerminal(outcome.kind === 'update' ? formatUpdate(outcome.report, all) : formatReview(outcome.report, all)));
+        return reviewExitCode(outcome);
+      } catch (e) {
+        const known = e instanceof UsageError || e instanceof ReviewInputError;
+        ctx.err(escapeForTerminal(`shim review: ${known ? '' : 'the review failed: '}${e instanceof Error ? e.message : String(e)}`));
+        return REVIEW_EXIT.unreadable;
+      }
     }
 
     case 'preview': {
@@ -328,6 +367,11 @@ export async function runShimCli(argv: string[], ctx: ShimCliContext): Promise<n
   try {
     return await run(argv, ctx);
   } catch (e) {
+    // The review command's codes are verdicts: nothing it throws may exit as another command's problem.
+    if (argv[0] === 'review') {
+      ctx.err(escapeForTerminal(`shim review: ${e instanceof Error ? e.message : String(e)}`));
+      return REVIEW_EXIT.unreadable;
+    }
     if (e instanceof UsageError) {
       ctx.err(`shim: ${e.message}\nRun \`shim help\` for usage.`);
       return EXIT_USAGE;
@@ -415,13 +459,33 @@ async function realContext(): Promise<ShimCliContext> {
   };
 }
 
+/** What `shim review` needs: it prints and reads files, nothing else, so it never loads the rest. */
+function reviewOnlyContext(): ShimCliContext {
+  const unavailable = async (): Promise<never> => { throw new Error('not available to shim review'); };
+  return {
+    out: (text) => process.stdout.write(`${text}\n`),
+    err: (text) => process.stderr.write(`${text}\n`),
+    launch: unavailable,
+    openPreviewPage: unavailable,
+    runMcp: unavailable,
+    runBridge: unavailable,
+    extension: {
+      platform: process.platform, homedir: '', env: {}, nodePath: '', bundlePath: '', bridgeDir: '', discoveryPath: '',
+      isAlive: () => false,
+      fs: { exists: () => false, mkdir: () => undefined, write: () => undefined, read: () => null },
+    },
+  };
+}
+
 if (require.main === module) {
-  realContext()
-    .then((ctx) => runShimCli(process.argv.slice(2), ctx))
+  const argv = process.argv.slice(2);
+  const isReview = argv[0] === 'review';
+  (isReview ? Promise.resolve(reviewOnlyContext()) : realContext())
+    .then((ctx) => runShimCli(argv, ctx))
     .then((code) => {
       process.exitCode = code;
     }, (e: unknown) => {
       console.error('shim: failed:', e);
-      process.exitCode = EXIT_PROBLEM;
+      process.exitCode = isReview ? REVIEW_EXIT.unreadable : EXIT_PROBLEM;
     });
 }

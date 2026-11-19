@@ -133,6 +133,8 @@ subpath-only and not in the page bundle:
 | Subpath | What it is |
 |---|---|
 | `spec-lint` | The spec linter: `lintSpec`, `assertNoSpecErrors`. It rejects invented mutation kinds and warns on brittle anchors. |
+| `review` | The static reviewer: `reviewFile` reads a `.shim` file of any format and reports what it reaches for (secrets it reads, ways data can leave, hosts it names, code that hides what it does); `reviewUpdate` reports what a new version adds. A filter, not a proof (D21). |
+| `mutation-reach` | `mutationReachReason`: why a static mutation could make the page request an address, by the inject kinds' strict reach policy. |
 | `spec-delta` | `applyDelta` and the `DeltaOp` type: pure edits to a spec. |
 | `shim-folder` | The shim folder: `checkoutShim`, `unpackShim`, `packShim`, `readShimFolder`. |
 | `working-copy-diff` | `diffWorkingCopy`: an edited folder to the `DeltaOp`s that reproduce it. |

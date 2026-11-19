@@ -7,6 +7,7 @@
 
 import type { Spec, Rule } from './types';
 import { syntaxProbe } from './syntax-probe';
+import { isRecord } from './is-record';
 import type { CompileProbe } from './rewrite-response';
 
 /** A spec that may carry an import-time top-level `handlers` map (module form). */
@@ -405,6 +406,38 @@ function wrappedModule(expression: string): string | null {
     }
   }
   return null;
+}
+
+// Every place a spec or a `.shim` file can carry handler source, in one enumeration, so the review, the import card
+// and the declarative delivery's allowlist can't disagree about what is code:
+//   - a rule's own `handlers` map (bare function expressions);
+//   - the spec's `handlers` map (module form; what `extractHandlers` reads);
+//   - the spec's `sharedHandlers` (a global shim's code shared by every host);
+//   - the spec's `default.handlers` (a global shim's promoted default; its own rules carry inline handlers too);
+//   - the file's top-level `handlers` map (module form), and a global file's per-host `hosts[h].handlers`.
+// The last is not on a spec, so a caller that reads a file passes it; the rest come from these two functions.
+export type SpecHandlerLocation = 'spec' | 'shared' | 'default';
+export interface SpecHandlerMap { location: SpecHandlerLocation; handlers: unknown }
+export const SPEC_HANDLER_LOCATIONS: readonly SpecHandlerLocation[] = ['spec', 'shared', 'default'];
+
+export function specHandlerMaps(spec: unknown): SpecHandlerMap[] {
+  if (!isRecord(spec)) return [];
+  const maps: SpecHandlerMap[] = [
+    { location: 'spec', handlers: spec.handlers },
+    { location: 'shared', handlers: spec.sharedHandlers },
+  ];
+  if (isRecord(spec.default)) maps.push({ location: 'default', handlers: spec.default.handlers });
+  return maps;
+}
+
+export interface RuleHandlerMap { index: number; ruleId: string; handlers: unknown }
+export function ruleHandlerMaps(rules: unknown): RuleHandlerMap[] {
+  const out: RuleHandlerMap[] = [];
+  if (!Array.isArray(rules)) return out;
+  rules.forEach((rule, index) => {
+    if (isRecord(rule) && rule.handlers !== undefined) out.push({ index, ruleId: typeof rule.id === 'string' ? rule.id : '', handlers: rule.handlers });
+  });
+  return out;
 }
 
 // Collapse the spec's handler sources into a flat { name: moduleSource }

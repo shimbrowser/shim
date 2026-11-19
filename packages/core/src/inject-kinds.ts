@@ -164,19 +164,221 @@ function decodeEntities(value: string): string {
   });
 }
 
+// The elements of a markup string and their attributes, read by ONE tokenizer that follows the HTML tokenizer's tag and
+// attribute states (the policy, the review and the CSS sources all read through it):
+//   - a tag opens at `<` and an ASCII letter; its name runs to ASCII whitespace, `/` or `>`;
+//   - an attribute name runs to whitespace, `/`, `>` or `=` (its first character is always part of it, so a leading `=`
+//     starts a name, and a quote or `<` inside a name is an ordinary character);
+//   - a quote opens a quoted value only immediately after `=` (and optional whitespace); anywhere else it is text. An
+//     unquoted value runs to whitespace or `>`. The tag ends at the first `>` outside a quoted value;
+//   - comments are `<!--` ... `-->`, with `<!-->` and `<!--->` empty and `--!>` a terminator; a doctype, `<?`, CDATA or a
+//     bad end tag is a bogus comment that runs to the next `>`;
+//   - a repeated attribute name is kept in order (every value is judged) and named in `duplicates` (the parser keeps the first).
+// Raw-text elements: the bodies of `script` and `style` are reported raw (`body`). Every other raw-text, RCDATA or foreign
+// element (textarea, title, xmp, noscript, iframe, noembed, noframes, plaintext, svg, template) is NOT skipped: its
+// content is tokenized as live markup, as the policy always has (the conservative choice: more elements are seen, never
+// fewer), and so is the content of script and style. Whatever it cannot finish (an unterminated tag, quote, comment or
+// raw-text element) is counted in `unreadable`, never dropped. It is linear in the input and never backtracks.
+// `end` is the index of the `>` that ended the opening tag (or the length of the input when none did).
+export interface MarkupAttribute { name: string; value: string }
+export interface MarkupElement { tag: string; attrs: MarkupAttribute[]; end: number; duplicates: string[]; body?: string; bodyOpen?: boolean }
+export interface TokenizedMarkup { elements: MarkupElement[]; unreadable: number; truncated: boolean }
+
+const isMarkupSpace = (c: string | undefined): boolean => c === ' ' || c === '\t' || c === '\n' || c === '\f' || c === '\r';
+// ASCII-only case folding (the HTML rule): it keeps the length of the text, so an offset found in the folded copy is an
+// offset in the original. `toLowerCase()` does not (U+0130 becomes two code points, U+212A becomes `k`).
+function asciiLower(text: string): string {
+  return text.replace(/[A-Z]/g, (c) => String.fromCharCode(c.charCodeAt(0) + 32));
+}
+
+// The next `</tag` at or after `from` followed by whitespace, `/`, `>` or the end, compared in place with ASCII case
+// folding, or -1. One forward pass over the `</` occurrences: nothing is lowercased, so no offset is ever carried
+// between two strings.
+function findRawClose(s: string, tag: string, from: number): number {
+  const m = tag.length;
+  let at = s.indexOf('</', from);
+  while (at >= 0) {
+    let ok = true;
+    for (let k = 0; k < m; k += 1) {
+      const c = s.charCodeAt(at + 2 + k);
+      if ((c >= 65 && c <= 90 ? c + 32 : c) !== tag.charCodeAt(k)) { ok = false; break; }
+    }
+    if (ok) {
+      const after = s[at + 2 + m];
+      if (after === undefined || isMarkupSpace(after) || after === '/' || after === '>') return at;
+    }
+    at = s.indexOf('</', at + 2);
+  }
+  return -1;
+}
+
+const isAsciiLetter = (c: string | undefined): boolean => c !== undefined && ((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z'));
+
+interface OpenTag { tag: string; attrs: MarkupAttribute[]; duplicates: string[]; end: number; terminated: boolean }
+function readTag(s: string, lt: number): OpenTag {
+  const n = s.length;
+  let j = lt + 1;
+  while (j < n && !isMarkupSpace(s[j]) && s[j] !== '/' && s[j] !== '>') j += 1;
+  const tag = asciiLower(s.slice(lt + 1, j));
+  const attrs: MarkupAttribute[] = [];
+  const duplicates: string[] = [];
+  const seen = new Set<string>();
+  const add = (name: string, value: string): void => {
+    attrs.push({ name, value });
+    const key = asciiLower(name);
+    if (seen.has(key)) { if (!duplicates.includes(key)) duplicates.push(key); } else seen.add(key);
+  };
+  for (;;) {
+    while (j < n && (isMarkupSpace(s[j]) || s[j] === '/')) j += 1;
+    if (j >= n) return { tag, attrs, duplicates, end: n, terminated: false };
+    if (s[j] === '>') return { tag, attrs, duplicates, end: j, terminated: true };
+    const nameStart = j;
+    j += 1;
+    while (j < n && !isMarkupSpace(s[j]) && s[j] !== '/' && s[j] !== '>' && s[j] !== '=') j += 1;
+    const name = s.slice(nameStart, j);
+    let k = j;
+    while (k < n && isMarkupSpace(s[k])) k += 1;
+    if (s[k] !== '=') { add(name, ''); continue; }
+    k += 1;
+    while (k < n && isMarkupSpace(s[k])) k += 1;
+    const q = s[k];
+    if (q === '"' || q === "'") {
+      const close = s.indexOf(q, k + 1);
+      if (close < 0) { add(name, s.slice(k + 1)); return { tag, attrs, duplicates, end: n, terminated: false }; }
+      add(name, s.slice(k + 1, close));
+      j = close + 1;
+    } else if (q === '>') {
+      add(name, '');
+      j = k;
+    } else {
+      let e = k;
+      while (e < n && !isMarkupSpace(s[e]) && s[e] !== '>') e += 1;
+      add(name, s.slice(k, e));
+      j = e;
+    }
+  }
+}
+
+function tokenizeMarkup(markup: string, maxElements = Number.POSITIVE_INFINITY): TokenizedMarkup {
+  const s = markup;
+  const n = s.length;
+  const elements: MarkupElement[] = [];
+  let unreadable = 0;
+  let truncated = false;
+  const closers = new Map<string, number>();
+  let i = 0;
+  while (i < n) {
+    const lt = s.indexOf('<', i);
+    if (lt < 0) break;
+    const c = s[lt + 1];
+    if (c === '!' && s.startsWith('<!--', lt)) {
+      const j = lt + 4;
+      if (s[j] === '>') { i = j + 1; continue; }
+      if (s[j] === '-' && s[j + 1] === '>') { i = j + 2; continue; }
+      // One forward pass to the first terminator of either kind (`-->` or `--!>`): nothing is searched to the end twice.
+      let p = s.indexOf('--', j);
+      let end = -1;
+      while (p >= 0) {
+        if (s[p + 2] === '>') { end = p + 3; break; }
+        if (s[p + 2] === '!' && s[p + 3] === '>') { end = p + 4; break; }
+        p = s.indexOf('--', p + 1);
+      }
+      if (end < 0) { unreadable += 1; break; }
+      i = end;
+      continue;
+    }
+    if (c === '!' || c === '?' || (c === '/' && !isAsciiLetter(s[lt + 2]))) {
+      const gt = s.indexOf('>', lt + 2);
+      if (gt < 0) { unreadable += 1; break; }
+      i = gt + 1;
+      continue;
+    }
+    if (c === '/') {
+      // An end tag takes attributes in the tokenizer too: its `>` is the first one outside a quoted value.
+      const end = readTag(s, lt + 1);
+      if (!end.terminated) { unreadable += 1; break; }
+      i = end.end + 1;
+      continue;
+    }
+    if (!isAsciiLetter(c)) { i = lt + 1; continue; }
+    if (elements.length >= maxElements) { truncated = true; break; }
+    const open = readTag(s, lt);
+    const element: MarkupElement = { tag: open.tag, attrs: open.attrs, end: open.end, duplicates: open.duplicates };
+    elements.push(element);
+    if (!open.terminated) { unreadable += 1; break; }
+    if (open.tag === 'script' || open.tag === 'style') {
+      // A closer found once at or after this point is the closer for every opener before it; one that is absent is
+      // absent for every opener after the last search: the search is never repeated over the same text.
+      const known = closers.get(open.tag);
+      const close = known !== undefined && (known === -1 || known >= open.end + 1) ? known : findRawClose(s, open.tag, open.end + 1);
+      closers.set(open.tag, close);
+      if (close < 0) { element.bodyOpen = true; element.body = s.slice(open.end + 1); unreadable += 1; }
+      else element.body = s.slice(open.end + 1, close);
+    }
+    i = open.end + 1;
+  }
+  return { elements, unreadable, truncated };
+}
+
+// Every markup fact the review reads comes from the tokenizer above: the elements with their attributes in order (names
+// and values as written: the caller decodes them), and the bodies of `<script>` and `<style>`. `unreadable` and `truncated`
+// say what it could not finish or stopped at.
+export type ScannedElement = MarkupElement;
+export type MarkupScan = TokenizedMarkup;
+function scanMarkup(html: string): MarkupScan {
+  const tooLong = html.length > INJECT_HTML_MAX_CHARS * 2;
+  const scan = tokenizeMarkup(tooLong ? html.slice(0, INJECT_HTML_MAX_CHARS * 2) : html, 2000);
+  return { elements: scan.elements, unreadable: scan.unreadable, truncated: scan.truncated || tooLong };
+}
+
+// The CSS a markup string carries, for REPORTING (a stylesheet's destinations): the exact `style` attributes, decoded as
+// the HTML parser decodes an attribute (so `url(&quot;x&quot;)` is a quoted address), and the bodies of `<style>`
+// elements, which are raw text. Comments are skipped, other attributes are not style (`data-style`, `title="style=x"`),
+// and a region it can't read is counted in `unreadable`, never dropped. It reads through the same scan as the policy and
+// takes no part in the allow/refuse decision.
+export interface MarkupCssSources { styles: string[]; unreadable: number; truncated: boolean }
+function markupCssSources(html: string): MarkupCssSources {
+  const scan = scanMarkup(html);
+  const styles: string[] = [];
+  let truncated = scan.truncated;
+  // The raw-text ranges handed out are disjoint: a `<style>` that opens inside another's body ends at the same closer, so
+  // its body lies wholly inside the outer one, which already holds its text (nothing is lost for reporting, and the
+  // policy does not read this function: it judges the whole markup). A budget on the CSS text handed out per input
+  // (four times the input, which the scan has already cut at its cap) bounds the rest; running past it says `truncated`.
+  const budget = Math.min(html.length, INJECT_HTML_MAX_CHARS * 2) * 4;
+  let spent = 0;
+  let covered = 0;
+  const give = (css: string): void => {
+    if (spent + css.length > budget) { truncated = true; return; }
+    spent += css.length;
+    styles.push(css);
+  };
+  for (const element of scan.elements) {
+    for (const attr of element.attrs) {
+      if (attr.name.trim().toLowerCase() === 'style') give(decodeEntities(attr.value));
+    }
+    if (element.tag === 'style' && element.body !== undefined) {
+      const stop = element.end + 1 + element.body.length;
+      if (stop <= covered) continue;
+      covered = stop;
+      give(element.body);
+    }
+  }
+  return { styles, unreadable: scan.unreadable, truncated };
+}
+
 // Heuristic active-content scan for an inject-html string — spec-lint runs in
 // main with no DOM, so this tokenizes tags by regex and is warning-grade only
 // (the runtime strip pass is the authoritative belt). It reads only the prefix
 // the runtime parses, and applies the same policy to what it finds.
 function scanHtmlForActiveContent(html: string): string[] {
   const found = new Set<string>();
-  const markup = html.slice(0, INJECT_HTML_MAX_CHARS).replace(/<!--[\s\S]*?(?:-->|$)/g, '');
-  for (const element of markup.matchAll(/<([a-zA-Z][^\t\n\f\r />]*)((?:[^>"']|"[^"]*"|'[^']*')*)/g)) {
-    const tag = (element[1] ?? '').toLowerCase();
-    if (isBlockedTag(tag)) found.add(`the html contains a <${tag}> element`);
-    for (const attr of (element[2] ?? '').matchAll(/([^\t\n\f\r =/>"']+)(?:[\t\n\f\r ]*=[\t\n\f\r ]*(?:"([^"]*)"|'([^']*)'|([^\t\n\f\r >]+)))?/g)) {
-      const name = (attr[1] ?? '').toLowerCase();
-      const reason = activeAttrReason(tag, name, decodeEntities(attr[2] ?? attr[3] ?? attr[4] ?? ''));
+  const tokens = tokenizeMarkup(html.slice(0, INJECT_HTML_MAX_CHARS));
+  for (const element of tokens.elements) {
+    if (isBlockedTag(element.tag)) found.add(`the html contains a <${element.tag}> element`);
+    for (const attr of element.attrs) {
+      const name = attr.name.toLowerCase();
+      const reason = activeAttrReason(element.tag, name, decodeEntities(attr.value));
       if (reason) found.add(`the html contains ${reason} (${name})`);
     }
   }
@@ -383,10 +585,12 @@ function untrustedHtmlReason(html: string): string | null {
   if (html.includes('\0')) return 'a NUL character';
   if (/<[!?]/.test(html)) return 'a comment, doctype, CDATA section or processing instruction';
   const markup = html.slice(0, INJECT_HTML_MAX_CHARS);
-  for (const element of markup.matchAll(/<([a-zA-Z][^\t\n\f\r />]*)((?:[^>"']|"[^"]*"|'[^']*')*)/g)) {
-    const tag = (element[1] ?? '').toLowerCase();
-    for (const attr of (element[2] ?? '').matchAll(/([^\t\n\f\r =/>"']+)(?:[\t\n\f\r ]*=[\t\n\f\r ]*(?:"([^"]*)"|'([^']*)'|([^\t\n\f\r >]+)))?/g)) {
-      const reason = untrustedAttrReason(tag, attr[1] ?? '', attr[2] ?? attr[3] ?? attr[4] ?? '', 'html');
+  const tokens = tokenizeMarkup(markup);
+  // Whatever the tokenizer could not finish is a refusal, never a pass.
+  if (tokens.unreadable > 0) return 'markup the scan could not read in full';
+  for (const element of tokens.elements) {
+    for (const attr of element.attrs) {
+      const reason = untrustedAttrReason(element.tag, attr.name, attr.value, 'html');
       if (reason) return reason;
     }
   }
@@ -562,5 +766,5 @@ function isEngineInjected(el: Element): boolean {
 export {
   INJECT_PLACEMENTS, INJECT_MAX_DEPTH, INJECT_MAX_NODES, INJECT_HTML_MAX_CHARS,
   restyleCssBody, injectStyleText, invalidPropertyNames, cssReachReason, untrustedNodeReason, untrustedHtmlReason, validateInjectTree, scanHtmlForActiveContent, buildElement, stripActiveContent,
-  parseInjectHtml, resolvePlacement, isEngineInjected,
+  parseInjectHtml, resolvePlacement, isEngineInjected, markupCssSources, scanMarkup, tokenizeMarkup, decodeEntities, asciiLower,
 };

@@ -54,7 +54,7 @@ npm install -g https://github.com/shimbrowser/shim/releases/latest/download/shim
 shim --help
 ```
 
-It installs `shim` (pack, lint, preview, the guide, and the bridge for Shim for Chrome:
+It installs `shim` (pack, lint, review, preview, the guide, and the bridge for Shim for Chrome:
 `shim extension install-host`) and `shim-mcp` (the MCP server, for agents other than
 Claude Code). Run the same command again to update.
 
@@ -281,6 +281,7 @@ need the Shim browser.
 shim pack <folder> [--out <file.shim>]
 shim unpack <file.shim> [--out <folder>]
 shim lint <folder | file.shim> [--headless] [--json]
+shim review <file.shim> [--previous <old.shim>] [--policy <policy.json>] [--json] [--all]
 shim preview <folder> --url <url> [--screenshot <file.png>] [--selector <css>]
              [--full-page] [--visible] [--storage <file.json>] [--json]
 shim launch [--timeout <seconds>] [--json]
@@ -292,6 +293,7 @@ shim mcp [--attach | --headless] [--visible]
 | `pack` | A shim folder to a `.shim` file (default `<folder>.shim`). Witnesses saved by `unpack` come back for every rule whose anchor is unchanged. Refuses a folder with lint errors. |
 | `unpack` | A `.shim` file to a shim folder (default: the file's path without `.shim`). Writes only into an empty folder or an earlier shim folder. `unpack` then `pack` reproduces the file. |
 | `lint` | The checks `pack` and a preview apply, plus lint warnings. `--headless` adds the headless capability check (errors) and a handler source scan (warnings). |
+| `review` | A static review of a `.shim` file in any of its formats: secrets it reads, ways data can leave, hosts it names against the `fetch:<host>` ones it declares, code that hides what it does, and its rules, permissions and bundled data. `--previous <old.shim>` reviews it as an update: what the new version adds. It runs nothing from the file and uses no network. A filter, not a proof: it can't see values built at run time or intent. `--json` prints the report (`@shimbrowser/core/review`'s `ReviewReport`); `--policy` swaps the table that decides which findings flag or block; `--all` also lists findings that don't affect the verdict. |
 | `preview` | Applies the folder to `url` in a fresh headless Chromium and prints the evidence. `--screenshot` saves the page after it settles; `--selector` captures one element instead. Nothing is saved; `--storage` names a file to back `api.storage`. |
 | `launch` | Attaches to the running Shim browser, or starts it with its control endpoint on. |
 | `mcp` | Starts the MCP server on stdio, the same server as `shim-mcp`: auto by default, one mode with `--attach` or `--headless`. |
@@ -299,6 +301,7 @@ shim mcp [--attach | --headless] [--visible]
 Exit codes: `0` success. `1` the command found a problem: lint errors, a preview that
 applied nothing, reported handler errors / unmatched / quarantined rules, or has a rule
 that never matched an element, a failed screenshot or launch. `2` a usage error, or a file that couldn't be read or written.
+`shim review` has its own: `0` pass, `1` flag, `2` block, `3` input it couldn't read (or a mistake in the command line), so a script can tell a blocked file from a typo.
 
 `shim.json` holds only what you author. Witnesses (the fingerprints that keep a rule from
 attaching to the wrong element), `version` and `bundleHash` are managed by the tools. `unpack`
