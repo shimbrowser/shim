@@ -9,7 +9,7 @@ export type SenderContext =
   /** One of the extension's own pages; `path` is its file (popup.html, settings.html, …). */
   | { kind: 'page'; path: string }
   /** The page runtime, on a site the content script was registered for; `documentId` is the sending document's, as Chrome names it. */
-  | { kind: 'content'; hostname: string; port: string; origin: string; pathname: string; tabId?: number; documentId?: string }
+  | { kind: 'content'; hostname: string; port: string; origin: string; pathname: string; search: string; hash: string; tabId?: number; documentId?: string }
   | { kind: 'unknown' };
 
 export interface SenderLike {
@@ -39,7 +39,7 @@ export function senderContext(sender: SenderLike | undefined, extensionId: strin
   if ((url.protocol !== 'http:' && url.protocol !== 'https:') || !sender.tab) return { kind: 'unknown' };
   const tab = sender.tab as { id?: unknown };
   return {
-    kind: 'content', hostname: url.hostname, port: url.port, origin: url.origin, pathname: url.pathname,
+    kind: 'content', hostname: url.hostname, port: url.port, origin: url.origin, pathname: url.pathname, search: url.search, hash: url.hash,
     ...(typeof tab.id === 'number' ? { tabId: tab.id } : {}),
     ...(typeof sender.documentId === 'string' ? { documentId: sender.documentId } : {}),
   };

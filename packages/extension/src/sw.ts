@@ -45,11 +45,13 @@ import { declaresSecret, VAULT_SCRIPT_PREFIX, type VaultCandidate, type VaultUse
 import { reconcileVault, principalForToken, emptyVaultState, VAULT_STATE_KEY, type VaultState } from './vault-sync';
 import { SHIM_FILE_FORMAT } from '@shimbrowser/core/shim-folder';
 import { openPageHost, type ExtensionPageHost, type SessionStorage, type SessionStorageScope, type SessionHandlerApi, type NudgeOutcome } from './page-host';
-import { createSessions, type ExtensionSessionTarget } from './sessions';
+import { createSessions, committedDownNote, type ExtensionSessionTarget, type SyncOutcome, type PageScope } from './sessions';
 import { settingsPageFields, valueForHandler, settingsTransport, checkSettingValue, settingsKey, settingsFields, needsSetup, type SecretPresence } from './settings';
 import { VaultKeeper, LOCK_AFTER_KEY, VAULT_SESSION_KEY, type SecretRow } from './vault-keeper';
 import { openVaultStore, type VaultStore } from './vault-store';
 import { CredentialLeases, LEASE_KEY } from './credential-lease';
+import { pathsCover, hasPaths, urlPartsOf, syncVerdict } from './path-scope';
+import type { UrlParts } from '@shimbrowser/core/path-match';
 import { runCredentialFetch, CredentialBudget, SECRETS_NOT_AVAILABLE_IN_SESSION, type CredentialFetchDeps } from './credential-fetch';
 import { placedFields, placedUse, grantViews, grantState, checkApproval, rebindDigest, manifestDigest, type GrantRow } from './credential-grants';
 import { accessReplaced, accessToRelease, grantAccessPattern, grantAccessPatterns, grantOnlyHost, grantOrigin } from './credential-access';
@@ -716,6 +718,8 @@ interface RuntimeRecord {
   tabId: number;
   world: RuntimeWorld;
   documentId?: string;
+  /** The URL the port's document loaded at (Chrome's sender.url, kept through in-page navigation): what its shims' paths are judged by. */
+  url?: UrlParts;
   principal: Principal;
 }
 const runtimePorts = new Map<chrome.runtime.Port, RuntimeRecord>();
@@ -750,6 +754,7 @@ function acceptRuntimePort(world: RuntimeWorld): (port: chrome.runtime.Port) => 
     }
     const documentId = (port.sender as { documentId?: unknown } | undefined)?.documentId;
     const doc = typeof documentId === 'string' ? documentId : undefined;
+    const url = urlPartsOf(port.sender?.url);
     let first = true;
     const silent = setTimeout(() => { if (first) { first = false; disconnectQuietly(port); } }, PORT_HELLO_MS);
     port.onMessage.addListener((msg: unknown) => {
@@ -757,7 +762,7 @@ function acceptRuntimePort(world: RuntimeWorld): (port: chrome.runtime.Port) => 
       if (first) {
         first = false;
         clearTimeout(silent);
-        void classifyPort(port, world, tabId, doc, msg);
+        void classifyPort(port, world, tabId, doc, url, msg);
         return;
       }
       // An ack counts only on the port its nudge went to.
@@ -771,15 +776,15 @@ function disconnectQuietly(port: chrome.runtime.Port): void {
 }
 
 /** The port's first message decides it: a default-world runtime's hello, or a vault world's token. Anything else closes it. */
-async function classifyPort(port: chrome.runtime.Port, world: RuntimeWorld, tabId: number, documentId: string | undefined, first: FromRuntime): Promise<void> {
+async function classifyPort(port: chrome.runtime.Port, world: RuntimeWorld, tabId: number, documentId: string | undefined, url: UrlParts | null, first: FromRuntime): Promise<void> {
   if (first.type === 'hello') {
-    acceptDefaultPort(port, world, tabId, documentId);
+    acceptDefaultPort(port, world, tabId, documentId, url);
     return;
   }
   if (first.type === 'auth') {
     const principal = await principalFor(world, first.token);
     if (principal?.kind === 'vault') {
-      runtimePorts.set(port, { tabId, world, ...(documentId !== undefined ? { documentId } : {}), principal });
+      runtimePorts.set(port, { tabId, world, ...(documentId !== undefined ? { documentId } : {}), ...(url ? { url } : {}), principal });
       port.onDisconnect.addListener(() => { runtimePorts.delete(port); });
       notifyPortWaiters(tabId, port);
       post(port, { type: 'sync' });
@@ -789,9 +794,9 @@ async function classifyPort(port: chrome.runtime.Port, world: RuntimeWorld, tabI
   disconnectQuietly(port);
 }
 
-function acceptDefaultPort(port: chrome.runtime.Port, world: RuntimeWorld, tabId: number, documentId: string | undefined): void {
+function acceptDefaultPort(port: chrome.runtime.Port, world: RuntimeWorld, tabId: number, documentId: string | undefined, url: UrlParts | null): void {
   {
-    const record = (w: RuntimeWorld): RuntimeRecord => ({ tabId, world: w, ...(documentId !== undefined ? { documentId } : {}), principal: DEFAULT_PRINCIPAL });
+    const record = (w: RuntimeWorld): RuntimeRecord => ({ tabId, world: w, ...(documentId !== undefined ? { documentId } : {}), ...(url ? { url } : {}), principal: DEFAULT_PRINCIPAL });
     // One runtime per page. Two can meet when a handover and a reconnect
     // cross (a holder's port down for the moment, the other world's
     // runtime injected beside it, the holder reconnecting later): the one
@@ -804,7 +809,7 @@ function acceptDefaultPort(port: chrome.runtime.Port, world: RuntimeWorld, tabId
     if (rival) {
       if (!modeHold.settled()) {
         // Looks again after the wait: either runtime may have gone by then.
-        modeHold.hold(port, () => { acceptDefaultPort(port, world, tabId, documentId); });
+        modeHold.hold(port, () => { acceptDefaultPort(port, world, tabId, documentId, url); });
         return;
       }
       const [rivalPort, { world: rivalWorld }] = rival;
@@ -1167,10 +1172,20 @@ function fileNameFor(name: string): string {
   return `${stem}.shim`;
 }
 
-/** Does `shim` run on the sender's page for a runtime with `capabilities`? Enabled, fits, its hosts cover the page, and the extension has them. */
-async function runsOn(shim: InstalledShim, page: { hostname: string; port: string }, capabilities: PageHostCapabilities): Promise<boolean> {
+/**
+ * Where a shim is judged to run: the URL a document loaded at, whose parts
+ * its `match.paths` decide (path-scope.ts), or ANY_PAGE where paths don't
+ * limit (a preview), or where the page can't be known and assuming the shim
+ * runs is the cautious answer.
+ */
+const ANY_PAGE = Symbol('any page');
+type PageAt = UrlParts | null | typeof ANY_PAGE;
+
+/** Does `shim` run on the sender's page for a runtime with `capabilities`? Enabled, fits, its hosts and paths cover the page, and the extension has the hosts. */
+async function runsOn(shim: InstalledShim, page: { hostname: string; port: string }, capabilities: PageHostCapabilities, at: PageAt): Promise<boolean> {
   if (!shim.enabled || !fitsCapabilities(shim, capabilities)) return false;
   if (!hostMatches(shim.spec.match?.hosts, page.hostname, page.port || undefined)) return false;
+  if (at !== ANY_PAGE && !pathsCover(shim.spec, at)) return false;
   return hostsGranted(shim);
 }
 
@@ -1183,7 +1198,7 @@ export function priorityForRank(rank: number): number {
   return -rank;
 }
 
-async function bundleFor(page: { hostname: string; port: string; pathname: string }, world: RuntimeWorld, principal: Principal): Promise<BundledShim[]> {
+async function bundleFor(page: { hostname: string; port: string; pathname: string }, at: UrlParts | null, world: RuntimeWorld, principal: Principal): Promise<BundledShim[]> {
   const capabilities = capabilitiesForWorld(world);
   const withHandlers = capabilities === caps('full');
   const db = await store();
@@ -1192,7 +1207,7 @@ async function bundleFor(page: { hostname: string; port: string; pathname: strin
   for (const shim of shims) {
     // The default world gets every shim but the vault shims; a vault world its own shim alone.
     if (!mayActFor(shim, principal)) continue;
-    if (!(await runsOn(shim, page, capabilities))) continue;
+    if (!(await runsOn(shim, page, capabilities, at))) continue;
     // Handler source goes only where it compiles: the user-script world, in full mode.
     const handlers = withHandlers ? { ...shim.handlers } : {};
     // The deploy baseline a page is judged against is its own page kind's,
@@ -1223,11 +1238,13 @@ async function handle(msg: ToWorker, from: SenderContext, world: RuntimeWorld, p
   // A content message is about the sender's own page and one of the shims
   // that run there; the page named in a message body would be the page's word.
   const page = from.kind === 'content' ? from : null;
+  // The URL the sender's document loaded at, which its shims' paths are judged by.
+  const at: UrlParts | null = page ? { pathname: page.pathname, search: page.search, hash: page.hash } : null;
   switch (msg.type) {
     case 'bundle': {
       if (!page) return { ok: false, error: 'no page' };
       // The holds a session has on this tab, current as of this sequence.
-      const shims = await bundleFor(page, world, principal);
+      const shims = await bundleFor(page, at, world, principal);
       const held = page.tabId === undefined ? undefined : hostOnTab(page.tabId)?.heldAll();
       await holdSeqReady;
       return { ok: true, mode: modeNow, shims, ...(held ? { held } : {}), holdSeq };
@@ -1235,7 +1252,7 @@ async function handle(msg: ToWorker, from: SenderContext, world: RuntimeWorld, p
     case 'storage': {
       if (!page) return { ok: false, error: 'no page' };
       const shim = await db.getShim(msg.shimId);
-      if (!shim || !mayActFor(shim, principal) || !(await runsOn(shim, page, capabilitiesForWorld(world)))) return { ok: false, error: 'not a shim of this page' };
+      if (!shim || !mayActFor(shim, principal) || !(await runsOn(shim, page, capabilitiesForWorld(world), at))) return { ok: false, error: 'not a shim of this page' };
       const scope = { shimId: shim.id, origin: page.origin };
       const key = typeof msg.key === 'string' ? msg.key : '';
       switch (msg.method) {
@@ -1251,7 +1268,7 @@ async function handle(msg: ToWorker, from: SenderContext, world: RuntimeWorld, p
       // like storage, only for a shim that runs on the sender's page.
       if (!page) return { ok: false, error: 'no page' };
       const shim = await db.getShim(msg.shimId);
-      if (!shim || !mayActFor(shim, principal) || !(await runsOn(shim, page, capabilitiesForWorld(world)))) return { ok: false, error: 'not a shim of this page' };
+      if (!shim || !mayActFor(shim, principal) || !(await runsOn(shim, page, capabilitiesForWorld(world), at))) return { ok: false, error: 'not a shim of this page' };
       const stored = await db.settings.get(shim.id);
       const secrets = await secretPresenceFor(shim);
       return { ok: true, value: msg.method === 'getAll' ? settingsTransport(shim.spec, stored, secrets) : valueForHandler(shim.spec, stored, msg.key, secrets) };
@@ -1262,7 +1279,7 @@ async function handle(msg: ToWorker, from: SenderContext, world: RuntimeWorld, p
       if (!page) return { ok: false, error: 'no page' };
       const shim = await db.getShim(msg.shimId);
       const capabilities = capabilitiesForWorld(world);
-      if (!shim || !mayActFor(shim, principal) || !(await runsOn(shim, page, capabilities))) return { ok: false, error: 'not a shim of this page' };
+      if (!shim || !mayActFor(shim, principal) || !(await runsOn(shim, page, capabilities, at))) return { ok: false, error: 'not a shim of this page' };
       if (!capabilities.apiMembers.includes('fetch')) return { ok: false, error: 'api.fetch runs only with user scripts on' };
       const secrets = typeof msg.opts === 'object' && msg.opts !== null ? (msg.opts as { secrets?: unknown }).secrets : undefined;
       if (secrets !== undefined) {
@@ -1284,7 +1301,7 @@ async function handle(msg: ToWorker, from: SenderContext, world: RuntimeWorld, p
       // the other wrote, so neither overwrites the other's anchor.
       return chained(shimId, async (): Promise<WorkerAnswer> => {
         const shim = await db.getShim(shimId);
-        if (!shim || !mayActFor(shim, principal) || !(await runsOn(shim, page, capabilities))) return { ok: false, error: 'not a shim of this page' };
+        if (!shim || !mayActFor(shim, principal) || !(await runsOn(shim, page, capabilities, at))) return { ok: false, error: 'not a shim of this page' };
         let changed = false;
         try {
           changed = await ingestEvent(db, shim, page, msg.kind, msg.payload);
@@ -1537,7 +1554,10 @@ async function runtimeExpected(tabId: number, wanted: (record: RuntimeRecord) =>
   const page = { hostname: url.hostname, port: url.port };
   const capabilities = caps(modeNow);
   for (const shim of await (await store()).listShims()) {
-    if (!(await runsOn(shim, page, capabilities))) continue;
+    // The tab's URL follows in-page navigation, so it can't say which shims
+    // the document loaded with: a page-limited shim counts as running, and a
+    // nudge that finds no runtime times out (a hold not taken), never "none there".
+    if (!(await runsOn(shim, page, capabilities, ANY_PAGE))) continue;
     // The shim's runtime is the one wanted: its own world for a vault shim, the default world otherwise.
     const principal: Principal = isVaultShim(shim) ? { kind: 'vault', shimId: shim.id, generation: vaultGeneration(shim.id) ?? -1 } : DEFAULT_PRINCIPAL;
     if (wanted({ tabId, world: 'user-script', principal })) return true;
@@ -1561,7 +1581,7 @@ async function runtimeExpected(tabId: number, wanted: (record: RuntimeRecord) =>
  * answers is uncertainty, not absence.
  */
 async function nudgeTab(
-  tabId: number, msg: Extract<ToRuntime, { seq?: number }>, accepts: (ack: RuntimeAck) => boolean = (ack) => ack.applied, shimId?: string,
+  tabId: number, msg: Extract<ToRuntime, { seq?: number }>, accepts: (ack: RuntimeAck, record: RuntimeRecord | undefined) => boolean = (ack) => ack.applied, shimId?: string,
 ): Promise<NudgeOutcome> {
   const seq = await nextHoldSeq();
   const stamped: ToRuntime = { ...msg, seq };
@@ -1589,7 +1609,7 @@ async function nudgeTab(
     const waiting = new Set(ports);
     pendingAcks.set(seq, (port, ack) => {
       if (!waiting.has(port)) return;
-      if (!accepts(ack)) { settle('timed-out'); return; }
+      if (!accepts(ack, runtimePorts.get(port))) { settle('timed-out'); return; }
       waiting.delete(port);
       if (!waiting.size) settle('acked');
     });
@@ -1641,7 +1661,7 @@ async function installedRunsOn(db: ShimStore, scope: SessionStorageScope): Promi
   } catch {
     return null;
   }
-  return (await runsOn(shim, page, sessionCapabilities(vaultOn()))) ? shim : null;
+  return (await runsOn(shim, page, sessionCapabilities(vaultOn()), ANY_PAGE)) ? shim : null;
 }
 
 /**
@@ -1971,8 +1991,30 @@ const BRIDGE_ALARM = 'bridge-backstop';
 const REMEMBERED_KEY = 'attachRemembered';
 const OPEN_TAB_TIMEOUT_MS = 30_000;
 
-async function syncTabForVersion(tabId: number, shimId: string, version: number): Promise<NudgeOutcome> {
-  return nudgeTab(tabId, { type: 'sync' }, (ack) => ack.applied && (ack.versions?.[shimId] ?? 0) >= version, shimId);
+/**
+ * The URL the tab's top document loaded at, from a runtime port that
+ * document opened; null when Chrome can't name the document or no port of
+ * it is known.
+ */
+async function tabDocumentUrl(tabId: number): Promise<UrlParts | null> {
+  const doc = await topDocumentId(tabId);
+  if (doc === undefined) return null;
+  for (const r of runtimePorts.values()) if (r.tabId === tabId && r.documentId === doc && r.url) return r.url;
+  return null;
+}
+
+async function syncTabForVersion(tabId: number, shimId: string, version: number): Promise<SyncOutcome> {
+  // Each answer is judged by the port it came on (path-scope.ts syncVerdict):
+  // a document the shim's paths leave out rightly runs no version of it, so
+  // the commit lands on the covered pages; any other runs the new version.
+  const shim = await (await store()).getShim(shimId);
+  let outside = false;
+  const outcome = await nudgeTab(tabId, { type: 'sync' }, (ack, record) => {
+    const verdict = syncVerdict(shim?.spec ?? {}, shimId, version, ack, record);
+    if (verdict === 'outside') outside = true;
+    return verdict !== 'pending';
+  }, shimId);
+  return outcome === 'acked' && outside ? 'out-of-scope' : outcome;
 }
 
 const sessions = createSessions({
@@ -2198,10 +2240,17 @@ const controlDeps: ControlDeps = {
     }));
     const u = new URL(tab.url);
     const page = { hostname: u.hostname, port: u.port };
-    const runs = shim.enabled && (await runsOn(shim, page, caps(modeNow)));
-    const committedDown = runs ? null
-      : !shim.enabled ? `"${shim.name}" is disabled in Shim for Chrome: its committed rules are not running on the page; previews still apply`
-        : `"${shim.name}" needs what Shim for Chrome does not run in ${modeNow} mode: its committed rules are not running on the page; previews still apply`;
+    // A page-limited shim is judged on the URL the tab's document loaded at,
+    // as its runtime was (the address bar follows in-page navigation). When
+    // no runtime of that document is known, whether it runs is not known.
+    const docUrl = hasPaths(shim.spec) ? await tabDocumentUrl(tab.tabId) : null;
+    const scope: PageScope = !hasPaths(shim.spec) ? 'any' : docUrl === null ? 'unknown' : pathsCover(shim.spec, docUrl) ? 'covered' : 'excluded';
+    const committedDown = committedDownNote(shim.name, {
+      enabled: shim.enabled,
+      runnable: await runsOn({ ...shim, enabled: true }, page, caps(modeNow), ANY_PAGE),
+      scope,
+      mode: modeNow,
+    });
     const target: ExtensionSessionTarget = {
       page: { host, close: () => closeHost(id).then(() => undefined) },
       source: { shimId: shim.id, name: shim.name, spec: shim.spec, handlers: shim.handlers, envelope: shim.envelope, created: shim.sessionDraft !== undefined },

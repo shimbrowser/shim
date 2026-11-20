@@ -272,12 +272,15 @@ registry (`@shimbrowser/core/session-registry`, over core's shim session). What 
   still needs, since only a click can; a remembered site shows the card again when its
   permission is gone. Nothing on a route answers a card.
 - **The artifact.** A session works on the installed shim: begin applies nothing, since
-  the committed rules already run (a disabled shim, or one the mode in force does not run,
-  opens too, and the agent is told its rules are not up). A removed rule is held down with
+  the committed rules already run (a disabled shim, one the mode in force does not run, or
+  one whose `match.paths` leave this page out opens too, and the agent is told its rules are
+  not up). A removed rule is held down with
   no preview to show. A commit replays the session's changes onto the shim as stored now,
   so what other tabs learned meanwhile on untouched rules survives, and answers at once;
   the page is then brought to the new version (previews off while their committed twins
-  stay held, the tab synced, the holds released), and the next answer says so. A rule the
+  stay held, the tab synced, the holds released), and the next answer says so. On a page
+  the shim's `match.paths` leave out, its committed rules never run: the commit is saved for
+  the pages they cover and the page stays unmodified once the previews come down. A rule the
   rebase ladder moved since the session began is a conflict: the session is reset to the
   shim as it is now, and the agent checks out again. A commit that needs full mode while
   user scripts are off is refused before anything is written.

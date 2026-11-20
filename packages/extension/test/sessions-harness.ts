@@ -5,7 +5,7 @@
 //
 //   node out/packages/extension/test/sessions-harness.ts
 
-import { createSessions, mergeCommit, type SessionsDeps } from '../src/sessions';
+import { createSessions, committedDownNote, mergeCommit, type SessionsDeps } from '../src/sessions';
 import type { ExtensionPageHost, NudgeOutcome } from '../src/page-host';
 import type { InstalledShim, ShimStore } from '../src/store';
 import type { Spec } from '@shimbrowser/core/types';
@@ -129,12 +129,12 @@ function fakeStore(): FakeStore {
   return f;
 }
 
-function makeSessions(f: FakeStore) {
+function makeSessions(f: FakeStore, syncTab: SessionsDeps['syncTab'] = async () => 'acked') {
   const deps: SessionsDeps = {
     store: async () => f.store as unknown as ShimStore,
     mode: () => 'full',
     chained: (_id, work) => work(),
-    syncTab: async () => 'acked',
+    syncTab,
     refreshTabs: async () => undefined,
     removeDraft: async () => undefined,
   };
@@ -182,6 +182,34 @@ async function main(): Promise<void> {
     const [out] = await Promise.all([committing, ending]);
     check('the commit answers session-ended', !out.ok && out.error === 'session-ended', JSON.stringify(out));
     check('no revision was written', f.revisions === 0, String(f.revisions));
+  }
+
+  console.log('what a commit says about the page it was made on:');
+  for (const [synced, want, label] of [
+    ['acked', 'is live on the page', 'a page that runs the new version: live'],
+    ['out-of-scope', 'outside the shim\'s match.paths', 'a page the shim\'s paths leave out: saved, for the pages they cover'],
+  ] as const) {
+    const f = fakeStore();
+    const sessions = makeSessions(f, async () => synced);
+    const { id, revision } = await openAndPreview(sessions, fakeHost());
+    const out = await sessions.registry.commit(id, { revision, commitId: 'c1', summary: 's' });
+    await sessions.settleActivation(id);
+    const notes = sessions.takeNotes(id);
+    check(label, out.ok && notes.some((n) => n.includes(want)) && !notes.some((n) => n.includes('did not confirm')), JSON.stringify(notes));
+    await sessions.registry.end(id, 'ended');
+  }
+
+  console.log('the note a session opens with:');
+  {
+    const base = { enabled: true, runnable: true, scope: 'any' as const, mode: 'full' };
+    check('a running shim gets no note', committedDownNote('S', base) === null);
+    check('a covered page gets no note', committedDownNote('S', { ...base, scope: 'covered' }) === null);
+    check('an excluded page names the paths', (committedDownNote('S', { ...base, scope: 'excluded' }) ?? '').includes('this page is not one'));
+    check('an unknown page says it is not known, never that it is excluded', (committedDownNote('S', { ...base, scope: 'unknown' }) ?? '').includes('not known yet'));
+    const modeDown = committedDownNote('S', { ...base, runnable: false, scope: 'unknown', mode: 'declarative' }) ?? '';
+    check('a mode that cannot run the shim is the reason, whatever the page', modeDown.includes('declarative mode') && !modeDown.includes('match.paths'), modeDown);
+    const disabled = committedDownNote('S', { ...base, enabled: false, runnable: false, scope: 'excluded' }) ?? '';
+    check('a disabled shim says so first', disabled.includes('disabled'), disabled);
   }
 
   console.log('a commit with the session live writes once:');

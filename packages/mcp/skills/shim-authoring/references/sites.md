@@ -59,7 +59,8 @@ entries. An absent list and `[]` are the same: every page.
 
 **Only in a Shim browser session.** Headless refuses a `match.paths` edit (`malformed-shim-folder`):
 it writes a file nobody approves. A global shim, or one with a virtual route (`mount-route`), can't
-be limited by paths. Shim for Chrome refuses it too.
+be limited by paths. A Shim for Chrome session refuses the edit too, though Shim for Chrome runs a
+shim's existing `match.paths`: only on the pages they cover, judged on the URL each page loaded at.
 
 **Paths or anchors?** Use paths when the whole shim belongs to some page types (a notes field only
 on track pages), or to keep shim code off account, sign-in and checkout pages. Use anchor scoping

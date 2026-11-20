@@ -37,7 +37,7 @@ check('an unparseable url is unknown', ctx({ id: ID, url: 'not a url', tab: {} }
 
 console.log('what each may send:');
 const page = { kind: 'page', path: 'popup.html' } as const;
-const content = { kind: 'content', hostname: 'example.com', port: '', origin: 'https://example.com', pathname: '/' } as const;
+const content = { kind: 'content', hostname: 'example.com', port: '', origin: 'https://example.com', pathname: '/', search: '', hash: '' } as const;
 const unknown = { kind: 'unknown' } as const;
 for (const t of PAGE_MESSAGES) check(`a page may ${t}`, allowedFrom(t, page));
 for (const t of CONTENT_MESSAGES) check(`a page may not ${t}`, !allowedFrom(t, page));
@@ -57,6 +57,8 @@ console.log('the vault (settings page and popup only):');
   check('a page names its file', c.kind === 'page' && c.path === 'settings.html', JSON.stringify(c));
   const d = ctx({ id: ID, url: 'https://example.com/', tab: { id: 1 }, documentId: 'DOC1' });
   check('content carries the document Chrome names', d.kind === 'content' && d.documentId === 'DOC1', JSON.stringify(d));
+  const q = ctx({ id: ID, url: 'https://example.com/a/b?x=1#frag', tab: { id: 1 } });
+  check('content carries the url parts match.paths is judged on', q.kind === 'content' && q.pathname === '/a/b' && q.search === '?x=1' && q.hash === '#frag', JSON.stringify(q));
   const settingsPage = { kind: 'page', path: 'settings.html' } as const;
   for (const t of VAULT_MESSAGES) {
     check(`the popup may ${t}`, allowedFrom(t, page));

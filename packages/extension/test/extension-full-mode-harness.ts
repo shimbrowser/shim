@@ -57,6 +57,22 @@ const BADGE = `module.exports = async function badge({ anchor, api }) {
   });
   return el;
 };`;
+// A page-limited handler: a button whose click goes through the worker (api.storage).
+const SCOPED = `module.exports = function scoped({ anchor, api }) {
+  const b = document.createElement('button');
+  b.className = 'fm-scoped';
+  b.textContent = 'ready';
+  b.addEventListener('click', async () => {
+    try {
+      await api.storage.set('k', 'v');
+      b.textContent = 'stored:' + (await api.storage.get('k'));
+    } catch (e) {
+      b.textContent = 'error:' + ((e && e.message) || String(e));
+    }
+  });
+  anchor.appendChild(b);
+  return b;
+};`;
 const ROOT = `module.exports = function root({ anchor }) {
   const el = document.createElement('p');
   el.className = 'fm-root';
@@ -585,6 +601,34 @@ async function main(): Promise<void> {
     check('reset to default: the field reads its default again on the open page', reset?.greeting === 'hello' && reset.limit === 7, reset);
     await settingsPage.close();
     await popup.close();
+    await page.close();
+  }
+
+  console.log('a page-limited handler (match.paths) in the user-script world:');
+  {
+    const inst = installer(ctx, extId);
+    const scoped = shimFile('scoped', 'Scoped handler', [
+      { id: 'scoped', anchor: css('#scoped'), mutations: [{ kind: 'script', handler: 'scoped' }] },
+    ], { match: { hosts: ['127.0.0.1'], paths: ['/paths/in/**'] } }, { scoped: SCOPED });
+    const tint = shimFile('tint', 'Tint fixture', [
+      { id: 'tint-scoped', anchor: css('#scoped'), mutations: [{ kind: 'restyle', properties: { color: 'rgb(0, 0, 255)' } }] },
+    ]);
+    await inst.installAll(scoped);
+    const page = await ctx.newPage();
+    const button = (): Promise<string | null> => page.evaluate(() => document.querySelector('.fm-scoped')?.textContent ?? null);
+    await page.goto(`${origin}/paths/out`);
+    await sleep(1500);
+    check('a page the paths leave out does not run the handler', (await button()) === null);
+    await page.goto(`${origin}/paths/in/a`);
+    check('a page they cover runs it', (await settle(button, (t) => t === 'ready')) === 'ready');
+    await page.evaluate(() => history.pushState(null, '', '/paths/out'));
+    await page.click('.fm-scoped');
+    const stored = await settle(button, (t) => t !== 'ready');
+    check('after pushState off the paths, the handler\'s api.storage still answers (the document loaded in scope)', stored === 'stored:v', stored);
+    await inst.installAll(tint);
+    const color = await settle(() => page.evaluate(() => getComputedStyle(document.getElementById('scoped') as Element).color), (c) => c === 'rgb(0, 0, 255)');
+    check('a live install makes the runtime ask again', color === 'rgb(0, 0, 255)', color);
+    check('and the page-limited handler is still running after it', (await button()) === 'stored:v', await button());
     await page.close();
   }
 

@@ -37,6 +37,31 @@ import { isDataToolName } from '@shimbrowser/core/data-tools';
 import { isCompositionSessionToolName } from '@shimbrowser/core/composition-session-tools';
 import type { DeltaOp } from '@shimbrowser/core/spec-delta';
 import type { ExtensionPageHost, NudgeOutcome } from './page-host';
+
+/** What a commit's sync of the session's page came to. */
+export type SyncOutcome = NudgeOutcome | 'out-of-scope';
+
+/**
+ * Where the attached page stands with a shim's `match.paths`: `any` (no
+ * paths), `covered` or `excluded` by the URL its document loaded at, or
+ * `unknown` when no runtime of that document has said.
+ */
+export type PageScope = 'any' | 'covered' | 'excluded' | 'unknown';
+
+/**
+ * The note a session opens with when the shim's committed rules may not be
+ * running on its page, or null when they are. A reason that holds whatever
+ * the page (disabled, or not runnable in the mode) comes first; paths are
+ * named only when the page's loaded URL is known to be left out, and an
+ * unknown URL says so rather than guessing.
+ */
+export function committedDownNote(name: string, s: { enabled: boolean; runnable: boolean; scope: PageScope; mode: string }): string | null {
+  if (!s.enabled) return `"${name}" is disabled in Shim for Chrome: its committed rules are not running on the page; previews still apply`;
+  if (!s.runnable) return `"${name}" needs what Shim for Chrome does not run in ${s.mode} mode: its committed rules are not running on the page; previews still apply`;
+  if (s.scope === 'excluded') return `"${name}" is limited to some pages (match.paths) and this page is not one: its committed rules are not running here; previews still apply`;
+  if (s.scope === 'unknown') return `"${name}" is limited to some pages (match.paths), and whether this page is one is not known yet: its committed rules may not be running here; previews still apply`;
+  return null;
+}
 import type { ShimStore, InstalledShim } from './store';
 import { capabilitiesFor, UNSUPPORTED_ERROR, HOW_TO_ENABLE, VAULT_ENABLED, type ExtensionMode } from './capabilities';
 import { isRecord } from '@shimbrowser/core/is-record';
@@ -71,8 +96,8 @@ export interface SessionsDeps {
   vault?(): boolean;
   /** Runs `work` in the shim's write chain (no rebase or fingerprint write interleaves). */
   chained<T>(shimId: string, work: () => Promise<T>): Promise<T>;
-  /** Nudge the tab's committed runtime to sync; acked once it runs `version` of `shimId`. */
-  syncTab(tabId: number, shimId: string, version: number): Promise<NudgeOutcome>;
+  /** Nudge the tab's committed runtime to sync; acked once it runs `version` of `shimId`, `out-of-scope` once it synced on a page the shim's paths leave out. */
+  syncTab(tabId: number, shimId: string, version: number): Promise<SyncOutcome>;
   /** The other open tabs look again at the shim. */
   refreshTabs(shim: InstalledShim): Promise<void>;
   /** Remove a draft shim a session created and never committed (its finish). */
@@ -351,7 +376,8 @@ export function createSessions(deps: SessionsDeps): Sessions {
     if (synced === 'timed-out') note(handle.sessionId, `the page did not confirm it runs version ${version} within ${ACTIVATION_WAIT_MS / 1000}s; the held rules were released anyway`);
     await host.releaseHolds(shimId);
     await deps.refreshTabs(shim);
-    if (synced !== 'timed-out') note(handle.sessionId, `version ${version} is live on the page`);
+    if (synced === 'out-of-scope') note(handle.sessionId, `version ${version} is saved; this page is outside the shim's match.paths, so it runs on the pages they cover`);
+    else if (synced !== 'timed-out') note(handle.sessionId, `version ${version} is live on the page`);
   }
 
   // Around core's backend: what this host adds per op (the activation

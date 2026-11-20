@@ -60,6 +60,12 @@ async function main(): Promise<void> {
     { id: 'hide-strict-ad', anchor: css('#strict-ad'), mutations: [{ kind: 'hide' }] },
     { id: 'red-strict', anchor: css('#strict-target'), mutations: [{ kind: 'restyle', properties: { color: 'rgb(255, 0, 0)' } }] },
   ]);
+  const scoped = shimFile('scoped', 'Scoped fixture', [
+    { id: 'hide-scoped', anchor: css('#scoped'), mutations: [{ kind: 'hide' }] },
+  ], { match: { hosts: ['127.0.0.1'], paths: ['/paths/in/**'] } });
+  const tint = shimFile('tint', 'Tint fixture', [
+    { id: 'tint-scoped', anchor: css('#scoped'), mutations: [{ kind: 'restyle', properties: { color: 'rgb(0, 0, 255)' } }] },
+  ]);
   const scripted = shimFile('scripted', 'Scripted', [
     { id: 'badge', anchor: css('body'), mutations: [{ kind: 'script', handler: 'badge' }] },
   ], {}, { badge: 'module.exports = function badge() { return null; };' });
@@ -535,6 +541,42 @@ async function main(): Promise<void> {
     await popup2.click(`#list .card:nth-child(${index + 1}) button.danger`);
     await popup2.waitForFunction((name) => ![...document.querySelectorAll('#list .card .name')].some((n) => n.textContent === name), 'Rebase fixture');
     await popup2.close();
+  }
+
+  console.log('match.paths, judged on the URL each document committed at:');
+  {
+    await installAll(scoped);
+    const page = await ctx.newPage();
+    const display = (): Promise<string> => page.evaluate(() => getComputedStyle(document.getElementById('scoped') as Element).display);
+    const until = async (want: string): Promise<string> => {
+      const deadline = Date.now() + 8000;
+      let d = await display();
+      while (Date.now() < deadline && d !== want) { await sleep(150); d = await display(); }
+      return d;
+    };
+    // A page the paths leave out: a moment for a shim that should not boot to boot anyway.
+    const stays = async (): Promise<string> => { await sleep(1500); return display(); };
+    await page.goto(`${origin}/paths/in/a`);
+    check('a page the paths cover runs the shim', (await until('none')) === 'none');
+    await page.goto(`${origin}/paths/out`);
+    check('a page they leave out does not', (await stays()) !== 'none');
+    await page.evaluate(() => history.pushState(null, '', '/paths/in/b'));
+    check('pushState onto a covered path does not start it', (await stays()) !== 'none');
+    await page.goto(`${origin}/paths/in/a?replace`);
+    check('a covered page that replaces its URL as it loads keeps the shim', (await until('none')) === 'none', page.url());
+    // The page leaves the covered path in-page, then a live install makes its
+    // runtime ask for its shims again, from the new URL: the answer is still
+    // the committed URL's.
+    await page.goto(`${origin}/paths/in/a`);
+    await until('none');
+    await page.evaluate(() => history.pushState(null, '', '/paths/out'));
+    await installAll(tint);
+    const color = async (): Promise<string> => page.evaluate(() => getComputedStyle(document.getElementById('scoped') as Element).color);
+    const deadline = Date.now() + 8000;
+    while (Date.now() < deadline && (await color()) !== 'rgb(0, 0, 255)') await sleep(150);
+    check('the runtime asked again (the live install applied)', (await color()) === 'rgb(0, 0, 255)');
+    check('and the page-limited shim kept running after the URL left its paths', (await display()) === 'none');
+    await page.close();
   }
 
   console.log('a refusal:');

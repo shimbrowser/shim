@@ -103,16 +103,19 @@ console.log('a good file:');
   check('a BOM is fine', out.ok);
 }
 
-console.log('refusals:');
+console.log('paths:');
 {
-  // Registrations cover whole hosts, so a page-limited shim is refused, never run site-wide.
+  // The worker delivers a page-limited shim only where its paths cover the
+  // document (document-scope.ts), so it installs with its paths as written.
   const scoped = file({ spec: { match: { hosts: ['example.com'], paths: ['/history'] } } });
   for (const [mode, caps] of [['declarative', EXTENSION_DECLARATIVE_CAPABILITIES], ['full', EXTENSION_CAPABILITIES]] as const) {
     const out = prepareInstall(scoped, caps, mode);
-    check(`a shim limited to some pages is refused (${mode})`, !out.ok && JSON.stringify(out).includes('match.paths'), JSON.stringify(out));
+    check(`a shim limited to some pages installs with its paths (${mode})`, out.ok && JSON.stringify(out.spec.match) === JSON.stringify({ hosts: ['example.com'], paths: ['/history'] }), JSON.stringify(out));
   }
-  check('no extension host claims to enforce paths', [EXTENSION_CAPABILITIES, EXTENSION_DECLARATIVE_CAPABILITIES, SESSION_CAPABILITIES, SESSION_VAULT_CAPABILITIES].every((c) => c.pathScope === false));
+  check('every extension host enforces paths', [EXTENSION_CAPABILITIES, EXTENSION_DECLARATIVE_CAPABILITIES, SESSION_CAPABILITIES, SESSION_VAULT_CAPABILITIES].every((c) => c.pathScope === true));
 }
+
+console.log('refusals:');
 {
   const out = prepareInstall('{not json', EXTENSION_DECLARATIVE_CAPABILITIES, 'declarative');
   check('bad JSON', !out.ok && out.error === 'malformed-shim-file' && out.problems.length === 1);

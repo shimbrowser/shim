@@ -62,6 +62,16 @@ export async function fixtureServer(): Promise<{ origin: string; setDeploy(deplo
       res.end(JSON.stringify({ private: true }));
       return;
     }
+    if (pathname.startsWith('/paths/')) {
+      // A page for match.paths. With ?replace, an inline script in the head
+      // moves the URL before anything else of the page runs, the way an app
+      // normalizes its route: the shims stay the committed URL's.
+      const replace = new URL(req.url ?? '/', 'http://x').searchParams.has('replace')
+        ? '<script>history.replaceState(null, "", "/paths/out")</script>' : '';
+      res.writeHead(200, { 'content-type': 'text/html' });
+      res.end(`<!doctype html><head><title>paths fixture</title>${replace}</head><div id="scoped">scoped</div>`);
+      return;
+    }
     if (pathname === '/settings-fixture') {
       res.writeHead(200, { 'content-type': 'text/html' });
       res.end('<!doctype html><title>settings fixture</title><div id="cfg"></div>');

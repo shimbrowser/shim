@@ -36,8 +36,9 @@ export const EXTENSION_DECLARATIVE_CAPABILITIES: PageHostCapabilities = Object.f
   iframeRules: false,
   // The whole committed spec runs through the engine, which installs its stylesheet.
   specCss: true,
-  // Registrations cover whole hosts, so a page-limited shim would run on every page.
-  pathScope: false,
+  // The worker delivers a shim only to documents its match.paths cover,
+  // judged on the URL each committed at (document-scope.ts).
+  pathScope: true,
   // Declarative rules have no handler to call a member, but a settings
   // declaration is still served (its values are kept and the settings page
   // shows them), so the shim installs the same in either mode.
@@ -63,8 +64,9 @@ export const EXTENSION_CAPABILITIES: PageHostCapabilities = Object.freeze({
   mutationKinds: Object.freeze([...DECLARATIVE_KINDS, 'script', 'replace-root']),
   iframeRules: false,
   specCss: true,
-  // Registrations cover whole hosts, so a page-limited shim would run on every page.
-  pathScope: false,
+  // The worker delivers a shim only to documents its match.paths cover,
+  // judged on the URL each committed at (document-scope.ts).
+  pathScope: true,
   apiMembers: Object.freeze(['settings', 'fetch'] as const),
   secretSettings: 'none',
   componentIdentity: false,
@@ -95,7 +97,9 @@ export const SESSION_CAPABILITIES: PageHostCapabilities = Object.freeze({
   mutationKinds: Object.freeze([...DECLARATIVE_KINDS, 'script', 'replace-root']),
   iframeRules: false,
   specCss: false,
-  pathScope: false,
+  // Previews are not limited by paths, a session never edits them, and the
+  // committed shim beside it is delivered by its paths.
+  pathScope: true,
   apiMembers: Object.freeze(['settings', 'fetch'] as const),
   secretSettings: 'none',
   componentIdentity: false,
