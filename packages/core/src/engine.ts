@@ -172,7 +172,11 @@ function run(patch: PatchBundle, api: CoreApi): PatchControl {
     const inject = () => {
       if (tornDown) return;
       injectStyle(id, css);
-      if (id === patchSheetId) patchSheetInjected = true;
+      if (id === patchSheetId) {
+        patchSheetInjected = true;
+        // The stylesheet is on the page: a shim of only CSS has no rule to report that.
+        if (typeof api.reportEvent === 'function') api.reportEvent('spec-css-applied', { specId: spec.id });
+      }
     };
     if (document.head) inject();
     else document.addEventListener('DOMContentLoaded', inject, { once: true });
