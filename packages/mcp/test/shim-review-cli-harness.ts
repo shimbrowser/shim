@@ -202,7 +202,7 @@ async function main(): Promise<void> {
     if (!made) console.log('  (skipped: no mkfifo here)');
     else {
       // In a child with a timeout, so a regression hangs the child and not this harness.
-      const script = `const { readInputFile } = require(${JSON.stringify(path.join(__dirname, '..', 'src', 'review-command.js'))}); try { readInputFile(${JSON.stringify(fifo)}, 'file'); process.exit(0); } catch (e) { process.exit(e && e.constructor && e.constructor.name === 'ReviewInputError' ? 3 : 4); }`;
+      const script = `const { readInputFile, ReviewInputError } = require(${JSON.stringify(path.join(__dirname, '..', 'src', 'review-command.js'))}); try { readInputFile(${JSON.stringify(fifo)}, 'file'); process.exit(0); } catch (e) { process.exit(e instanceof ReviewInputError ? 3 : 4); }`;
       const begin = Date.now();
       const child = spawnSync(process.execPath, ['-e', script], { timeout: 5000 });
       check(`a named pipe is refused promptly, not read (${Date.now() - begin} ms)`, child.status === 3 && Date.now() - begin < 4000, { status: child.status, signal: child.signal });
