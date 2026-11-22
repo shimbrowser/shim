@@ -122,7 +122,17 @@ async function buildCore({ declarations = true, moduleProfile = PUBLISHED_MODULE
 module.exports = { buildCore, PUBLISHED_MODULE_PROFILE, pageBundleOptions, nodeBuiltinGuard, isNodeBuiltin, PAGE_BUNDLE_FILE, PAGE_BUNDLE_GLOBAL, DIST, SRC };
 
 if (require.main === module) {
-  buildCore().then(({ modules }) => {
+  // Run on its own, the build takes the workspace's build lock like every other
+  // writer of these outputs (the app's build holds it for the whole run).
+  const lock = require('./build-lock.js');
+  let release;
+  try {
+    release = lock.acquireBuildLock({ owner: 'build', start: __dirname });
+  } catch (err) {
+    lock.exitIfRefused(err);
+    throw err;
+  }
+  buildCore().finally(release).then(({ modules }) => {
     console.log(`@shimbrowser/core: built ${modules} modules + ${PAGE_BUNDLE_FILE} + declarations → dist/`);
   }).catch((err) => {
     console.error(err);

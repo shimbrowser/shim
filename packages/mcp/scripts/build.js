@@ -94,7 +94,16 @@ async function buildMcp() {
 module.exports = { buildMcp, OUT_FILE, CLI_OUT_FILE };
 
 if (require.main === module) {
-  buildMcp().then(() => console.log(`built ${[OUT_FILE, CLI_OUT_FILE].map((f) => path.relative(process.cwd(), f)).join(', ')}`), (e) => {
+  // The workspace's build lock, taken from the engine package that owns it.
+  const lock = require(path.join(path.dirname(require.resolve('@shimbrowser/core/package.json')), 'scripts', 'build-lock.js'));
+  let release;
+  try {
+    release = lock.acquireBuildLock({ owner: 'build', start: __dirname });
+  } catch (err) {
+    lock.exitIfRefused(err);
+    throw err;
+  }
+  buildMcp().finally(release).then(() => console.log(`built ${[OUT_FILE, CLI_OUT_FILE].map((f) => path.relative(process.cwd(), f)).join(', ')}`), (e) => {
     console.error(e);
     process.exit(1);
   });

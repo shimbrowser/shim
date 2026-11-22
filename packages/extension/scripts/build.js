@@ -115,7 +115,15 @@ async function buildExtension() {
 module.exports = { buildExtension, manifestVersion, ENTRIES, DIST, TEST_DIST };
 
 if (require.main === module) {
-  buildExtension().then((dist) => {
+  const lock = require(path.join(path.dirname(require.resolve('@shimbrowser/core/package.json')), 'scripts', 'build-lock.js'));
+  let release;
+  try {
+    release = lock.acquireBuildLock({ owner: 'build', start: __dirname });
+  } catch (err) {
+    lock.exitIfRefused(err);
+    throw err;
+  }
+  buildExtension().finally(release).then((dist) => {
     console.log(`@shimbrowser/extension: built → ${path.relative(process.cwd(), dist) || '.'}`);
   }).catch((err) => {
     console.error(err);
