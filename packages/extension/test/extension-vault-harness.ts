@@ -123,7 +123,7 @@ async function main(): Promise<void> {
   {
     const { install } = installer(ctx, extId);
     const { page, heading } = await install(shimFile);
-    check('with the vault off, a shim declaring secrets is refused at install', !heading.startsWith('ready to install'), heading);
+    check('with the vault off, a shim declaring secrets is refused at install', !heading.startsWith('Ready to install'), heading);
     await page.close();
     const popup = await popupOf(ctx, extId);
     check('and the popup shows no vault', await popup.locator('#vault').isHidden());
@@ -159,7 +159,7 @@ async function main(): Promise<void> {
   await settings.goto(`chrome-extension://${extId}/settings.html?shim=${encodeURIComponent(ID)}`);
   await settings.waitForSelector('#vault .vault-form');
   check('the page offers setup first', (await settings.locator('#vault').textContent() ?? '').includes('passphrase only you know'));
-  check('a secret field says the vault is locked/none: no value input yet', (await settings.locator('.trusted').first().textContent() ?? '').includes('unlock the vault'));
+  check('a secret field says the vault is locked/none: no value input yet', (await settings.locator('.trusted').first().textContent() ?? '').includes('Unlock the vault'));
   const inputs = settings.locator('#vault input[type=password]');
   await inputs.nth(0).fill('password1234');
   await inputs.nth(1).fill('password1234');
@@ -183,7 +183,7 @@ async function main(): Promise<void> {
   type Grants = { grants: Array<{ key: string; state: string; isSet: boolean }> };
   const grantOf = async (): Promise<{ state: string; isSet: boolean } | undefined> => (await ask<Grants>({ type: 'grants.list', id: ID }, 'settings.html')).grants.find((g) => g.key === 'apiKey');
   check('the value is saved', (await settle(grantOf, (g) => g?.isSet === true))?.isSet === true);
-  await settings.waitForFunction(() => (document.querySelector('.trusted')?.textContent ?? '').includes('clear'));
+  await settings.waitForFunction(() => (document.querySelector('.trusted')?.textContent ?? '').includes('Clear'));
   await settings.locator('.trusted').first().locator('button', { hasText: 'approve' }).click();
   check('the grant is approved', (await settle(grantOf, (g) => g?.state === 'granted'))?.state === 'granted');
   const stored = await worker.evaluate(() => new Promise<string>((resolve) => {
@@ -225,7 +225,7 @@ async function main(): Promise<void> {
   {
     const popup = await popupOf(ctx, extId);
     await popup.waitForSelector('#vault:not([hidden])');
-    check('the popup shows the vault unlocked', (await popup.locator('#vault').textContent() ?? '').includes('unlocked until'));
+    check('the popup shows the vault unlocked', (await popup.locator('#vault').textContent() ?? '').includes('Unlocked until'));
     await popup.locator('#vault button', { hasText: 'lock' }).click();
     await popup.waitForSelector('#vault input[type=password]');
     check('locking shows the unlock form, listing what unlocking enables',
@@ -240,7 +240,7 @@ async function main(): Promise<void> {
     check('and changes nothing', (await ask<{ vault: { state: string } }>({ type: 'vault.status' })).vault.state === 'locked' && api.seen.length === seenBefore);
     await popup.fill('#vault input[type=password]', PASS);
     await popup.locator('#vault button', { hasText: 'unlock' }).click();
-    await popup.waitForFunction(() => (document.querySelector('#vault')?.textContent ?? '').includes('unlocked until'));
+    await popup.waitForFunction(() => (document.querySelector('#vault')?.textContent ?? '').includes('Unlocked until'));
     check('the right one unlocks', true);
     await popup.close();
     check('and the shim sends again', (await go(page)).ok === true);

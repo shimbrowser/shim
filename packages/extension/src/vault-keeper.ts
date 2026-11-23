@@ -83,12 +83,12 @@ export interface VaultKeeperDeps {
 export type VaultResult = { ok: true } | { ok: false; error: string };
 
 export const VAULT_ERRORS = {
-  locked: 'the vault is locked: unlock it in Shim for Chrome\'s popup or settings',
-  none: 'no vault yet: set one up in Shim for Chrome\'s settings',
-  corrupt: 'the vault record cannot be read: reset the vault in Shim for Chrome\'s settings (secrets will need entering again)',
-  wrong: 'that passphrase does not unlock this vault',
-  exists: 'a vault is already set up',
-  interrupted: 'the vault changed while this was in progress; try again',
+  locked: 'The vault is locked: unlock it in Shim for Chrome\'s popup or settings.',
+  none: 'No vault yet: set one up in Shim for Chrome\'s settings.',
+  corrupt: 'The vault record cannot be read: reset the vault in Shim for Chrome\'s settings (secrets will need entering again).',
+  wrong: 'That passphrase does not unlock this vault.',
+  exists: 'A vault is already set up.',
+  interrupted: 'The vault changed while this was in progress; try again.',
 } as const;
 
 interface Unlocked {
@@ -290,7 +290,7 @@ export class VaultKeeper {
 
   setLockAfter(ms: unknown): Promise<VaultResult> {
     return this.serial(async () => {
-      if (typeof ms !== 'number' || !LOCK_AFTER_CHOICES.includes(ms)) return { ok: false, error: 'not one of the lock-after choices' };
+      if (typeof ms !== 'number' || !LOCK_AFTER_CHOICES.includes(ms)) return { ok: false, error: 'Not one of the lock-after choices.' };
       await this.deps.setLockAfterMs(ms);
       const u = await this.current();
       if (u) {

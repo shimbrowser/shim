@@ -472,7 +472,7 @@ async function handleVault(msg: ToWorker & { type: string }): Promise<WorkerAnsw
     case 'secrets.set':
     case 'secrets.clear': {
       const shim = await db.getShim(msg.id);
-      if (!shim) return { ok: false, error: 'no such shim' };
+      if (!shim) return { ok: false, error: 'No such shim.' };
       const use = placedUse(shim.spec, msg.key);
       if (!use) return { ok: false, error: `"${msg.key}" is not one of this shim's secret settings with a declared destination` };
       if (msg.type === 'secrets.set') {
@@ -489,7 +489,7 @@ async function handleVault(msg: ToWorker & { type: string }): Promise<WorkerAnsw
     }
     case 'grants.list': {
       const shim = await db.getShim(msg.id);
-      if (!shim) return { ok: false, error: 'no such shim' };
+      if (!shim) return { ok: false, error: 'No such shim.' };
       const vdb = await vaultStore();
       const rows = new Map((await vdb.grants.listForShim(shim.id)).map((r) => [r.key, r] as const));
       const set = new Map((await vdb.secrets.listForShim(shim.id)).map((r: SecretRow) => [r.key, r.placement] as const));
@@ -497,14 +497,14 @@ async function handleVault(msg: ToWorker & { type: string }): Promise<WorkerAnsw
     }
     case 'grants.approve': {
       const shim = await db.getShim(msg.id);
-      if (!shim) return { ok: false, error: 'no such shim' };
+      if (!shim) return { ok: false, error: 'No such shim.' };
       const checked = checkApproval(shim, msg.key, msg.review);
       if (!checked.ok) return { ok: false, error: checked.error };
       // The page asked Chrome for the grant's site access in the same click;
       // without it nothing is approved.
       const pattern = grantAccessPattern(checked.row);
       if (pattern === null || !(await accessHeld(pattern))) {
-        return { ok: false, error: `access to ${grantOrigin(checked.row) ?? 'its site'} was not granted, so this was not approved` };
+        return { ok: false, error: `Access to ${grantOrigin(checked.row) ?? 'its site'} was not granted, so this was not approved.` };
       }
       const vdb = await vaultStore();
       const previous = await vdb.grants.get(shim.id, checked.row.key);
@@ -518,7 +518,7 @@ async function handleVault(msg: ToWorker & { type: string }): Promise<WorkerAnsw
     }
     case 'grants.revoke': {
       const shim = await db.getShim(msg.id);
-      if (!shim) return { ok: false, error: 'no such shim' };
+      if (!shim) return { ok: false, error: 'No such shim.' };
       const vdb = await vaultStore();
       const row = await vdb.grants.get(shim.id, msg.key);
       if (await vdb.grants.delete(shim.id, msg.key)) {
@@ -1324,12 +1324,12 @@ async function handle(msg: ToWorker, from: SenderContext, world: RuntimeWorld, p
     }
     case 'shims.export': {
       const shim = await db.getShim(msg.id);
-      if (!shim) return { ok: false, error: 'no such shim' };
+      if (!shim) return { ok: false, error: 'No such shim.' };
       return { ok: true, file: await exportFile(db, shim), fileName: fileNameFor(shim.name) };
     }
     case 'shims.versions': {
       const shim = await db.getShim(msg.id);
-      if (!shim) return { ok: false, error: 'no such shim' };
+      if (!shim) return { ok: false, error: 'No such shim.' };
       const versions = (await db.versions.listForShim(shim.id)).map((v) => ({ version: v.version, at: v.at, reason: v.reason }));
       return { ok: true, versions };
     }
@@ -1339,10 +1339,10 @@ async function handle(msg: ToWorker, from: SenderContext, world: RuntimeWorld, p
       await sessions.preempt(msg.id);
       return chained(msg.id, async (): Promise<WorkerAnswer> => {
         const shim = await db.getShim(msg.id);
-        if (!shim) return { ok: false, error: 'no such shim' };
+        if (!shim) return { ok: false, error: 'No such shim.' };
         const current = specVersion(shim.spec);
         const snapshot = await db.versions.get(shim.id, msg.version);
-        if (!snapshot) return { ok: false, error: 'no such version' };
+        if (!snapshot) return { ok: false, error: 'No such version.' };
         // A restore is a forward change: the chosen spec comes back as the
         // next version (never the old number, so history stays a line). Its
         // rules' reviews and captures are cleared: whatever broke, this is
@@ -1353,7 +1353,7 @@ async function handle(msg: ToWorker, from: SenderContext, world: RuntimeWorld, p
         const source = msg.version === current ? shim.spec : snapshot.spec;
         const handlers = msg.version === current ? shim.handlers : snapshot.handlers;
         const next = { ...source, id: shim.id, version: current + 1 };
-        if (!(await db.reviseSpec(shim.id, next, handlers, 'restore', current))) return { ok: false, error: 'the shim changed meanwhile; try again' };
+        if (!(await db.reviseSpec(shim.id, next, handlers, 'restore', current))) return { ok: false, error: 'The shim changed meanwhile; try again.' };
         for (const state of await db.ruleState.listForShim(shim.id)) {
           if (state.quarantine || state.capture) await db.ruleState.put({ ...state, quarantine: undefined, capture: undefined });
         }
@@ -1365,13 +1365,13 @@ async function handle(msg: ToWorker, from: SenderContext, world: RuntimeWorld, p
       });
     case 'settings.fields': {
       const shim = await db.getShim(msg.id);
-      if (!shim) return { ok: false, error: 'no such shim' };
+      if (!shim) return { ok: false, error: 'No such shim.' };
       return { ok: true, name: shim.name, fields: settingsPageFields(shim.spec, await db.settings.get(shim.id), await secretPresenceFor(shim)) };
     }
     case 'settings.set':
     case 'settings.clear': {
       const shim = await db.getShim(msg.id);
-      if (!shim) return { ok: false, error: 'no such shim' };
+      if (!shim) return { ok: false, error: 'No such shim.' };
       if (msg.type === 'settings.set') {
         const checked = checkSettingValue(shim.spec, msg.key, msg.value);
         if (!checked.ok) return { ok: false, error: checked.error };
@@ -1386,7 +1386,7 @@ async function handle(msg: ToWorker, from: SenderContext, world: RuntimeWorld, p
     }
     case 'shims.setEnabled': {
       const shim = await db.getShim(msg.id);
-      if (!shim) return { ok: false, error: 'no such shim' };
+      if (!shim) return { ok: false, error: 'No such shim.' };
       await db.setEnabled(msg.id, msg.enabled);
       // Enabling a vault shim gives it a new registration and token; its world comes with the next load.
       if (msg.enabled && isVaultShim(shim)) requestVaultRotation([shim.id]);
@@ -1396,7 +1396,7 @@ async function handle(msg: ToWorker, from: SenderContext, world: RuntimeWorld, p
     }
     case 'shims.uninstall': {
       const shim = await db.getShim(msg.id);
-      if (!shim) return { ok: false, error: 'no such shim' };
+      if (!shim) return { ok: false, error: 'No such shim.' };
       await sessions.preempt(msg.id);
       const grantPatterns = [...grantAccessPatterns(await (await vaultStore()).grants.listForShim(shim.id))];
       await db.deleteShim(msg.id);

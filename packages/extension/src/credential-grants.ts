@@ -97,7 +97,7 @@ export type ApproveCheck = { ok: true; row: Omit<GrantRow, 'grantedAt'> } | { ok
 
 /** The grant row an approval writes, if `review` is what the shim is now. */
 export function checkApproval(shim: { id: string; spec: Spec; handlers: Record<string, string> }, key: unknown, review: unknown): ApproveCheck {
-  if (typeof key !== 'string' || typeof review !== 'string') return { ok: false, error: 'an approval names a key and what was reviewed' };
+  if (typeof key !== 'string' || typeof review !== 'string') return { ok: false, error: 'An approval names a key and what was reviewed.' };
   if (!placedFields(shim.spec).some((f) => f.key === key)) return { ok: false, error: `"${key}" is not one of this shim's placed secrets` };
   const checked = checkGrantApproval(shim.spec, shim.handlers, key, review);
   if (!checked.ok) return checked;

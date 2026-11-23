@@ -126,7 +126,7 @@ export function needsSetup(declarer: SettingsDeclarer | null | undefined, stored
  * options). Answers the value to store.
  */
 export function checkSettingValue(declarer: SettingsDeclarer | null | undefined, key: unknown, value: unknown): SettingValueCheck {
-  if (typeof key !== 'string') return { ok: false, error: 'a setting key is a string' };
+  if (typeof key !== 'string') return { ok: false, error: 'A setting key is a string.' };
   const field = settingsFields(declarer).find((f) => f.key === key);
   if (!field) return { ok: false, error: `"${key}" is not a declared setting of this shim` };
   switch (field.type) {
@@ -145,4 +145,11 @@ export function checkSettingValue(declarer: SettingsDeclarer | null | undefined,
         : { ok: false, error: `"${key}" takes one of ${options.map((o) => JSON.stringify(o)).join(', ')}` };
     }
   }
+}
+
+// What a select on the settings page holds: a declared option, or nothing when
+// its placeholder is chosen. The placeholder is known by being chosen, never by
+// its text, which a declared option may share.
+export function selectValue(value: string, placeholderChosen: boolean, options: readonly string[]): string | undefined {
+  return !placeholderChosen && options.includes(value) ? value : undefined;
 }

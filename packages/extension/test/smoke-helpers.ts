@@ -175,7 +175,7 @@ export function installer(ctx: BrowserContext, extId: string): Installer {
   };
   const installAll = async (file: string): Promise<void> => {
     const { page, heading } = await install(file);
-    if (!heading.startsWith('ready to install')) throw new Error(`not ready: ${heading}`);
+    if (!heading.startsWith('Ready to install')) throw new Error(`not ready: ${heading}`);
     await page.click('#review button.primary');
     await page.waitForSelector('#result:not([hidden]) h2', { timeout: 15000 });
     await page.close();

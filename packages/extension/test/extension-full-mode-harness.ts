@@ -152,7 +152,7 @@ async function main(): Promise<void> {
   {
     check('a fresh profile boots without user scripts (declarative mode)', (await userScriptsState(worker)) !== 'object');
     const popup = await popupOf(ctx, extId);
-    check('the popup says so and offers the way to turn them on', ((await popup.textContent('#mode')) ?? '').startsWith('declarative mode') && (await popup.$('#mode button.link')) !== null);
+    check('the popup says so and offers the way to turn them on', ((await popup.textContent('#mode')) ?? '').startsWith('Declarative mode') && (await popup.$('#mode button.link')) !== null);
     await popup.close();
     check('allowing user scripts answers ok', (await configureExtension(ctx, extId, { userScriptsAccess: true })) === 'ok');
     await ctx.close();
@@ -161,7 +161,7 @@ async function main(): Promise<void> {
     ({ worker, extId } = await workerOf(ctx));
     check('after a relaunch the worker has the API', (await userScriptsState(worker)) === 'object');
     const popup2 = await popupOf(ctx, extId);
-    check('and the popup names full mode', ((await popup2.textContent('#mode')) ?? '').startsWith('user scripts on'));
+    check('and the popup names full mode', ((await popup2.textContent('#mode')) ?? '').startsWith('User scripts on'));
     await popup2.close();
   }
 
@@ -171,7 +171,7 @@ async function main(): Promise<void> {
   console.log('a shim with handlers installs and runs:');
   {
     const { page, heading } = await install(scripted);
-    check('the review is ready (the sandboxed check parsed the handlers)', heading.startsWith('ready to install'), heading);
+    check('the review is ready (the sandboxed check parsed the handlers)', heading.startsWith('Ready to install'), heading);
     const facts = await page.$$eval('#review dl dd', (dd) => dd.map((d) => d.textContent));
     check('and names the kinds', (facts[2] ?? '').startsWith('3 (hide, script, replace-root)'), facts);
     await page.click('#review button.primary');
@@ -373,7 +373,7 @@ async function main(): Promise<void> {
   console.log('a handler that does not parse:');
   {
     const { page, heading } = await install(broken);
-    check('is refused at install', heading.startsWith('cannot install'), heading);
+    check('is refused at install', heading.startsWith('Cannot install'), heading);
     const problems = await page.$$eval('#review ul.problems li', (li) => li.map((x) => x.textContent ?? ''));
     check('by the syntax check, naming the handler file', problems.some((t) => t.includes('handlers/bad.js') && t.includes('does not parse as JavaScript')), problems);
     await page.close();
@@ -402,9 +402,9 @@ async function main(): Promise<void> {
     const v2 = await settle(() => applyView(page), (v) => v.ad === 'none');
     check('a reload runs it as a content script', v2.ad === 'none' && v2.root === 0, v2);
     const popup = await popupOf(ctx, extId);
-    check('the popup names declarative mode', ((await popup.textContent('#mode')) ?? '').startsWith('declarative mode'));
+    check('the popup names declarative mode', ((await popup.textContent('#mode')) ?? '').startsWith('Declarative mode'));
     const pills = await popup.$$eval('#list .card', (cards) => cards.map((c) => ({ name: c.querySelector('.name')?.textContent, pill: c.querySelector('.pill')?.textContent ?? null })));
-    check('and the shim with handlers shows "needs user scripts"', pills.some((p) => p.name === 'Scripted fixture' && p.pill === 'needs user scripts'), pills);
+    check('and the shim with handlers shows "needs user scripts"', pills.some((p) => p.name === 'Scripted fixture' && p.pill === 'Needs user scripts'), pills);
     await popup.close();
     const open = await applySettled((v) => v.root === 0);
     check('a page open from full mode drops its handler shim on the nudge and keeps the declarative one', open.root === 0 && open.original !== 'none' && open.ad === 'none', open);
@@ -506,9 +506,9 @@ async function main(): Promise<void> {
     ({ worker, extId } = await workerOf(ctx));
     check('after a relaunch the worker runs declarative', (await userScriptsState(worker)) !== 'object');
     const popup = await popupOf(ctx, extId);
-    check('the popup names declarative mode', ((await popup.textContent('#mode')) ?? '').startsWith('declarative mode'));
+    check('the popup names declarative mode', ((await popup.textContent('#mode')) ?? '').startsWith('Declarative mode'));
     const pills = await popup.$$eval('#list .card', (cards) => cards.map((c) => ({ name: c.querySelector('.name')?.textContent, pill: c.querySelector('.pill')?.textContent ?? null, toggle: c.querySelector('input[type=checkbox]') !== null })));
-    check('the shim with handlers shows "needs user scripts" and no toggle', pills.some((p) => p.name === 'Scripted fixture' && p.pill === 'needs user scripts' && !p.toggle), pills);
+    check('the shim with handlers shows "needs user scripts" and no toggle', pills.some((p) => p.name === 'Scripted fixture' && p.pill === 'Needs user scripts' && !p.toggle), pills);
     check('the declarative shim keeps its toggle', pills.some((p) => p.name === 'Tidy fixture' && p.pill === null && p.toggle), pills);
     await popup.close();
     const d = Date.now() + 5000;
@@ -546,7 +546,7 @@ async function main(): Promise<void> {
     ], { settings: [{ key: 'token', type: 'secret' }] });
     const refused = await inst.install(secretive);
     const problems = await refused.page.$$eval('#review ul.problems li', (li) => li.map((x) => x.textContent ?? ''));
-    check('a shim with a secret setting that declares no use is refused at install, naming the field and the fix', refused.heading.startsWith('cannot install')
+    check('a shim with a secret setting that declares no use is refused at install, naming the field and the fix', refused.heading.startsWith('Cannot install')
       && problems.some((p) => p.includes('"token"') && p.includes('without `use`')), { heading: refused.heading, problems });
     await refused.page.close();
 
@@ -577,7 +577,7 @@ async function main(): Promise<void> {
 
     const popup = await popupOf(ctx, extId);
     const card = popup.locator('#list .card', { has: popup.locator('.name', { hasText: 'Configured fixture' }) });
-    check('the popup says the shim needs setup (a required setting has no value)', (await card.locator('.pill.warn').textContent()) === 'needs setup');
+    check('the popup says the shim needs setup (a required setting has no value)', (await card.locator('.pill.warn').textContent()) === 'Needs setup');
     const [settingsPage] = await Promise.all([ctx.waitForEvent('page'), card.locator('button', { hasText: 'settings' }).click()]);
     await settingsPage.waitForSelector('#field-limit');
     check('the settings page names the shim', ((await settingsPage.textContent('#title')) ?? '').startsWith('Configured fixture'));

@@ -101,7 +101,7 @@ async function main(): Promise<void> {
   console.log('install through the page:');
   {
     const { page, heading } = await install(tidy);
-    check('the review is ready', heading.startsWith('ready to install'), heading);
+    check('the review is ready', heading.startsWith('Ready to install'), heading);
     const facts = await page.$$eval('#review dl dd', (dd) => dd.map((d) => d.textContent));
     check('and names the shim, its site and its rules', facts[0] === 'Tidy fixture' && facts[1] === '127.0.0.1' && (facts[2] ?? '').startsWith('3 (hide, restyle, inject-html)'), facts);
     await page.click('#review button.primary');
@@ -124,7 +124,7 @@ async function main(): Promise<void> {
     await page.setInputFiles('#file', second);
     await page.waitForSelector('#review:not([hidden]) h2', { timeout: 15000 });
     const heading = (await page.textContent('#review h2')) ?? '';
-    check('the review still arrives (readiness asked for, not waited on)', heading.startsWith('ready to install'), heading);
+    check('the review still arrives (readiness asked for, not waited on)', heading.startsWith('Ready to install'), heading);
     await page.close();
   }
 
@@ -171,7 +171,7 @@ async function main(): Promise<void> {
     await popup.waitForSelector('#list .card .name');
     const names = await popup.$$eval('#list .card .name', (n) => n.map((x) => x.textContent));
     check('the popup lists the shims in install order', names.join('|') === 'Tidy fixture|Strict fixture|Second fixture', names);
-    check('and names declarative mode', ((await popup.textContent('#mode')) ?? '').startsWith('declarative mode'));
+    check('and names declarative mode', ((await popup.textContent('#mode')) ?? '').startsWith('Declarative mode'));
 
     const toggle = (index: number) => popup.click(`#list .card:nth-child(${index + 1}) input[type=checkbox]`);
     await toggle(0);
@@ -192,7 +192,7 @@ async function main(): Promise<void> {
     const remove = async (index: number) => {
       const selector = `#list .card:nth-child(${index + 1}) button.danger`;
       await popup.click(selector);
-      check('remove asks once', (await popup.textContent(selector)) === 'really remove?');
+      check('remove asks once', (await popup.textContent(selector)) === 'Really remove?');
       await popup.click(selector);
     };
     await remove(2);
@@ -506,7 +506,7 @@ async function main(): Promise<void> {
     const popup = await popupPage();
     await popup.waitForSelector('#list .card .pill.warn');
     const text = (await popup.textContent('#list')) ?? '';
-    check('the popup shows "needs review" with the rule and the version', text.includes('needs review') && text.includes('gone:') && text.includes('v3'), text.slice(0, 200));
+    check('the popup shows "needs review" with the rule and the version', text.includes('Needs review') && text.includes('gone:') && text.includes('v3'), text.slice(0, 200));
 
     await popup.click('#list .card button:has-text("history")');
     await popup.waitForSelector('#list .card .versions:not([hidden]) button');
@@ -582,7 +582,7 @@ async function main(): Promise<void> {
   console.log('a refusal:');
   {
     const { page, heading } = await install(scripted);
-    check('a script rule is refused in declarative mode', heading.startsWith('cannot install'), heading);
+    check('a script rule is refused in declarative mode', heading.startsWith('Cannot install'), heading);
     const problems = await page.$$eval('#review ul.problems li', (li) => li.map((x) => x.textContent ?? ''));
     check('naming the rule and user scripts', problems.some((t) => t.includes('"script"')) && problems.some((t) => t.includes('user scripts')), problems);
     await page.close();

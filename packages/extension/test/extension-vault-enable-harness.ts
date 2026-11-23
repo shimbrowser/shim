@@ -220,7 +220,7 @@ async function main(): Promise<void> {
     const text = await page.locator('.secrets').textContent() ?? '';
     check('it lists the header secret: origin, header and format', text.includes(`${ORIGIN} in the Authorization header`) && text.includes('"Bearer {}"'), text);
     check('it lists the query secret with the logs and report-collector disclosure', text.includes('web address as "key"') && text.includes('logs') && text.includes('error-report collector'), text);
-    check('the shim\'s own words are marked as its own', text.includes('the shim calls it: Service key'));
+    check('the shim\'s own words are marked as its own', text.includes('The shim calls it: Service key'));
     await page.locator('.secret input[type=checkbox]').nth(0).check();
     await page.click('#review button.primary');
     await page.waitForSelector('#result:not([hidden]) h2', { timeout: 15000 });
@@ -252,7 +252,7 @@ async function main(): Promise<void> {
     await settings.locator('.trusted').nth(i).locator('input[type=password]').fill(value);
     await settings.locator('.trusted').nth(i).locator('button', { hasText: 'save' }).click();
     await settle(() => grantOf(i === 0 ? 'apiKey' : 'mapsKey'), (g) => g?.isSet === true);
-    await settings.waitForFunction((n) => (document.querySelectorAll('.trusted')[n]?.textContent ?? '').includes('clear'), i);
+    await settings.waitForFunction((n) => (document.querySelectorAll('.trusted')[n]?.textContent ?? '').includes('Clear'), i);
   }
   check('both values are saved', (await grantOf('apiKey'))?.isSet === true && (await grantOf('mapsKey'))?.isSet === true);
   const mapsBox = settings.locator('.trusted').nth(1);

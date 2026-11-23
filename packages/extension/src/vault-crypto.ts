@@ -275,15 +275,15 @@ const COMMON = new Set([
 
 /** Why a passphrase is refused, or null when it may be used. */
 export function passphraseProblem(passphrase: unknown): string | null {
-  if (typeof passphrase !== 'string') return 'a passphrase is text';
+  if (typeof passphrase !== 'string') return 'A passphrase is text.';
   const p = normalizePassphrase(passphrase);
-  if ([...p].length < PASSPHRASE_MIN_CHARS) return `use at least ${PASSPHRASE_MIN_CHARS} characters (a few unrelated words work well)`;
-  if (p.length > PASSPHRASE_MAX_CHARS) return `use at most ${PASSPHRASE_MAX_CHARS} characters`;
+  if ([...p].length < PASSPHRASE_MIN_CHARS) return `Use at least ${PASSPHRASE_MIN_CHARS} characters (a few unrelated words work well).`;
+  if (p.length > PASSPHRASE_MAX_CHARS) return `Use at most ${PASSPHRASE_MAX_CHARS} characters.`;
   const folded = p.toLowerCase().replace(/[\s\-_.]+/g, '');
-  if (new Set(folded).size <= 2) return 'that passphrase repeats too little to be hard to guess';
-  if (COMMON.has(folded)) return 'that is one of the most common passwords; choose something else';
+  if (new Set(folded).size <= 2) return 'That passphrase repeats too little to be hard to guess.';
+  if (COMMON.has(folded)) return 'That is one of the most common passwords; choose something else.';
   for (const c of COMMON) {
-    if (c.length >= 4 && folded.length % c.length === 0 && c.repeat(folded.length / c.length) === folded) return 'that is a common password repeated; choose something else';
+    if (c.length >= 4 && folded.length % c.length === 0 && c.repeat(folded.length / c.length) === folded) return 'That is a common password repeated; choose something else.';
   }
   return null;
 }

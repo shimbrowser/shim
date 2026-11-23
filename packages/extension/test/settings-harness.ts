@@ -13,7 +13,7 @@
 //     absent for a shim without settings, and carrying no value.
 
 import {
-  valuesForHandler, valueForHandler, settingsPageFields, needsSetup, checkSettingValue, settingsKey, settingsFields, settingsTransport, fromSettingsTransport,
+  valuesForHandler, valueForHandler, settingsPageFields, needsSetup, checkSettingValue, settingsKey, settingsFields, settingsTransport, fromSettingsTransport, selectValue,
 } from '../src/settings';
 
 let failures = 0;
@@ -135,6 +135,15 @@ console.log('secrets read as presence only:');
   check('the page shows whether it is set, never a value', settingsPageFields(S, {}, set)[0]?.isSet === true && settingsPageFields(S, {}, set)[0]?.value === null);
   const k1 = settingsKey(S, {}, set);
   check('the digest moves when a secret is set or replaced (its revision, never its value)', settingsKey(S, {}, none) !== k1 && settingsKey(S, {}, new Map([['apiKey', 2000]])) !== k1);
+}
+
+// A select's placeholder is told apart by being chosen, not by its text.
+{
+  const options = ['Choose…', 'Compact'];
+  check('a chosen placeholder reads nothing, even when an option shares its text', selectValue('Choose…', true, options) === undefined);
+  check('the declared option with that text still reads as itself', selectValue('Choose…', false, options) === 'Choose…');
+  check('a declared option reads as itself', selectValue('Compact', false, options) === 'Compact');
+  check('a value no option declares reads nothing', selectValue('Wide', false, options) === undefined);
 }
 
 console.log('');

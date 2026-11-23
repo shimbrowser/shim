@@ -46,15 +46,15 @@ function renderShim(shim: ShimSummary, refresh: () => void): HTMLElement {
   top.append(text);
   // A required setting with no value and no default: the shim can't do what
   // it says until one is set on its settings page.
-  if (shim.needsSetup) top.append(el('span', 'pill warn', 'needs setup'));
+  if (shim.needsSetup) top.append(el('span', 'pill warn', 'Needs setup'));
 
   if (shim.needsFullMode) {
-    top.append(el('span', 'pill off', 'needs user scripts'));
+    top.append(el('span', 'pill off', 'Needs user scripts'));
   } else {
     const toggle = el('input');
     toggle.type = 'checkbox';
     toggle.checked = shim.enabled;
-    toggle.title = shim.enabled ? 'on: disable' : 'off: enable';
+    toggle.title = shim.enabled ? 'On: disable' : 'Off: enable';
     toggle.addEventListener('change', async () => {
       toggle.disabled = true;
       await ask({ type: 'shims.setEnabled', id: shim.id, enabled: toggle.checked });
@@ -72,7 +72,7 @@ function renderShim(shim: ShimSummary, refresh: () => void): HTMLElement {
   if (shim.vault) {
     const note = el('div', 'review');
     if (shim.vault.overlapping) {
-      note.append(el('span', 'pill warn', 'not running'));
+      note.append(el('span', 'pill warn', 'Not running'));
       note.append(el('div', 'muted', `Too many shims that keep secrets would run on the same pages. It overlaps: ${shim.vault.overlapping.join(', ')}.`));
     } else {
       note.append(el('div', 'muted', 'Changes apply when you reload the page.'));
@@ -82,7 +82,7 @@ function renderShim(shim: ShimSummary, refresh: () => void): HTMLElement {
 
   if (shim.review.length) {
     const review = el('div', 'review');
-    review.append(el('span', 'pill warn', 'needs review'));
+    review.append(el('span', 'pill warn', 'Needs review'));
     const list = el('ul', 'problems');
     for (const item of shim.review) list.append(el('li', undefined, `${item.ruleId}: ${item.reason}`));
     review.append(list);
@@ -92,15 +92,15 @@ function renderShim(shim: ShimSummary, refresh: () => void): HTMLElement {
   // The actions on their own row, wrapping when they outgrow the popup's width.
   const bottom = el('div', 'row actions');
   if (shim.settingsCount > 0) {
-    const settings = el('button', undefined, 'settings');
-    settings.title = 'the values this shim asks for, kept in this browser';
+    const settings = el('button', undefined, 'Settings');
+    settings.title = 'The values this shim asks for, kept in this browser';
     settings.addEventListener('click', () => {
       void chrome.tabs.create({ url: chrome.runtime.getURL(`settings.html?shim=${encodeURIComponent(shim.id)}`) });
     });
     bottom.append(settings);
   }
-  const exportButton = el('button', undefined, 'export');
-  exportButton.title = 'save this shim as a .shim file, as it is now, with its saved data';
+  const exportButton = el('button', undefined, 'Export');
+  exportButton.title = 'Save this shim as a .shim file, as it is now, with its saved data';
   exportButton.addEventListener('click', async () => {
     exportButton.disabled = true;
     const answer = await ask({ type: 'shims.export', id: shim.id });
@@ -108,15 +108,15 @@ function renderShim(shim: ShimSummary, refresh: () => void): HTMLElement {
     exportButton.disabled = false;
   });
   bottom.append(exportButton);
-  const history = el('button', undefined, 'history');
-  history.title = 'earlier versions of this shim, each one restorable';
+  const history = el('button', undefined, 'History');
+  history.title = 'Earlier versions of this shim, each one restorable';
   bottom.append(history);
-  const remove = el('button', 'danger', 'remove');
+  const remove = el('button', 'danger', 'Remove');
   let armed = false;
   remove.addEventListener('click', async () => {
     if (!armed) {
       armed = true;
-      remove.textContent = 'really remove?';
+      remove.textContent = 'Really remove?';
       return;
     }
     remove.disabled = true;
@@ -134,7 +134,7 @@ function renderShim(shim: ShimSummary, refresh: () => void): HTMLElement {
     const answer = await ask({ type: 'shims.versions', id: shim.id });
     if (!answer.ok || !('versions' in answer)) return;
     const list = answer.versions as VersionSummary[];
-    if (!list.length) versions.append(el('div', 'muted', 'no earlier versions'));
+    if (!list.length) versions.append(el('div', 'muted', 'No earlier versions'));
     for (const v of [...list].reverse()) {
       const row = el('div', 'row');
       const current = v.version === shim.version;
@@ -142,7 +142,7 @@ function renderShim(shim: ShimSummary, refresh: () => void): HTMLElement {
       row.append(el('span', 'grow'));
       // The current version is what runs; there is nothing to restore it to.
       if (!current) {
-        const restore = el('button', undefined, 'restore');
+        const restore = el('button', undefined, 'Restore');
         restore.addEventListener('click', async () => {
           restore.disabled = true;
           await ask({ type: 'shims.restore', id: shim.id, version: v.version });
@@ -165,7 +165,7 @@ async function render(): Promise<void> {
   const answer = await ask({ type: 'shims.list' });
   list.replaceChildren();
   if (!answer.ok) {
-    list.append(el('p', 'error', `could not reach the extension: ${answer.error}`));
+    list.append(el('p', 'error', `Could not reach the extension: ${answer.error}`));
     return;
   }
   if (!('shims' in answer) || !Array.isArray(answer.shims)) return;
@@ -174,14 +174,14 @@ async function render(): Promise<void> {
   for (const shim of shims) list.append(renderShim(shim, () => { void render(); }));
   mode.replaceChildren();
   if (answer.mode === 'full') {
-    mode.textContent = 'user scripts on: shims with handlers run too';
+    mode.textContent = 'User scripts on: shims with handlers run too.';
     return;
   }
   // The way to full mode is a toggle on the extension's own page; the popup
   // can open that page but not flip it.
-  mode.append(el('span', undefined, 'declarative mode: shims with script rules need user scripts. '));
-  const turnOn = el('button', 'link', 'turn them on');
-  turnOn.title = 'opens this extension\'s page on chrome://extensions, where "Allow user scripts" lives (developer mode before Chrome 138)';
+  mode.append(el('span', undefined, 'Declarative mode: shims with script rules need user scripts. '));
+  const turnOn = el('button', 'link', 'Turn them on');
+  turnOn.title = 'Opens this extension\'s page on chrome://extensions, where "Allow user scripts" lives (developer mode before Chrome 138)';
   turnOn.addEventListener('click', () => {
     void chrome.tabs.create({ url: `chrome://extensions/?id=${chrome.runtime.id}` });
   });
@@ -210,12 +210,12 @@ async function renderBridge(): Promise<void> {
     await ask({ type: 'bridge.setEnabled', enabled: toggle.checked });
     await renderBridge();
   });
-  row.append(toggle, el('span', 'grow', 'let coding agents author here'));
+  row.append(toggle, el('span', 'grow', 'Let coding agents author here'));
   box.append(row);
-  const state = !b.enabled ? 'off'
-    : b.connected ? `connected${b.sessions ? ` · ${b.sessions} session${b.sessions === 1 ? '' : 's'} open` : ''}`
-      : b.error ? `not connected: ${b.error}. Run \`shim extension install-host --extension-id ${chrome.runtime.id}\` once, then try again.`
-        : 'connecting…';
+  const state = !b.enabled ? 'Off'
+    : b.connected ? `Connected${b.sessions ? ` · ${b.sessions} session${b.sessions === 1 ? '' : 's'} open` : ''}`
+      : b.error ? `Not connected: ${b.error}. Run \`shim extension install-host --extension-id ${chrome.runtime.id}\` once, then try again.`
+        : 'Connecting…';
   box.append(el('div', b.enabled && !b.connected ? 'error' : 'muted', state));
 }
 

@@ -48,7 +48,7 @@ function action(label: string, status: HTMLElement, act: () => Promise<WorkerAns
   button.addEventListener('click', async () => {
     button.disabled = true;
     status.className = 'status muted';
-    status.textContent = 'working…';
+    status.textContent = 'Working…';
     const answer = await act().catch((e: unknown) => ({ ok: false as const, error: e instanceof Error ? e.message : String(e) }));
     button.disabled = false;
     if (!answer.ok) {
@@ -80,19 +80,19 @@ function grantsList(view: VaultView): HTMLElement {
 function setupForm(rerender: () => void): HTMLElement {
   const box = el('div', 'vault-form');
   box.append(el('div', 'soft', 'Secrets are encrypted with a passphrase only you know. Shim for Chrome never asks for it on a website, only here and in its toolbar popup. If you forget it, the vault can be reset, and every secret entered again.'));
-  const first = passwordInput('passphrase', 'new-password');
-  const second = passwordInput('the same passphrase again', 'new-password');
+  const first = passwordInput('Passphrase', 'new-password');
+  const second = passwordInput('The same passphrase again', 'new-password');
   const shown = el('div', 'mono');
   const status = el('div', 'status');
-  const suggest = el('button', undefined, 'suggest one');
+  const suggest = el('button', undefined, 'Suggest one');
   suggest.addEventListener('click', () => {
     const p = suggestPassphrase();
     first.value = p;
     second.value = p;
     shown.textContent = `${p}  (write it down somewhere safe)`;
   });
-  const create = action('create the vault', status, async () => {
-    if (first.value !== second.value) return { ok: false, error: 'the two passphrases differ' };
+  const create = action('Create the vault', status, async () => {
+    if (first.value !== second.value) return { ok: false, error: 'The two passphrases differ.' };
     const problem = passphraseProblem(first.value);
     if (problem) return { ok: false, error: problem };
     const passphrase = first.value;
@@ -109,9 +109,9 @@ function setupForm(rerender: () => void): HTMLElement {
 
 function unlockForm(view: VaultView, rerender: () => void): HTMLElement {
   const box = el('div', 'vault-form');
-  const input = passwordInput('passphrase', 'current-password');
+  const input = passwordInput('Passphrase', 'current-password');
   const status = el('div', 'status');
-  const unlock = action('unlock', status, async () => {
+  const unlock = action('Unlock', status, async () => {
     const passphrase = input.value;
     input.value = '';
     return ask({ type: 'vault.unlock', passphrase });
@@ -127,22 +127,22 @@ function unlockForm(view: VaultView, rerender: () => void): HTMLElement {
 export function renderVaultCompact(box: HTMLElement, view: VaultView, rerender: () => void): void {
   box.replaceChildren();
   const head = el('div', 'row');
-  head.append(el('span', 'grow name', 'secrets vault'));
-  const manage = el('button', 'link', 'manage');
+  head.append(el('span', 'grow name', 'Secrets vault'));
+  const manage = el('button', 'link', 'Manage');
   manage.addEventListener('click', () => { void chrome.tabs.create({ url: chrome.runtime.getURL('settings.html?vault') }); });
   head.append(manage);
   box.append(head);
   if (view.state === 'none') {
-    box.append(el('div', 'muted', 'not set up'));
+    box.append(el('div', 'muted', 'Not set up'));
   } else if (view.state === 'corrupt') {
-    box.append(el('div', 'error', 'the vault cannot be read; reset it under manage'));
+    box.append(el('div', 'error', 'The vault cannot be read; reset it under Manage.'));
   } else if (view.state === 'locked') {
     box.append(unlockForm(view, rerender));
   } else {
     const row = el('div', 'row');
-    row.append(el('span', 'grow muted', `unlocked until ${untilText(view.expiresAt)}`));
+    row.append(el('span', 'grow muted', `Unlocked until ${untilText(view.expiresAt)}`));
     const status = el('div', 'status');
-    row.append(action('lock', status, () => ask({ type: 'vault.lock' }), rerender));
+    row.append(action('Lock', status, () => ask({ type: 'vault.lock' }), rerender));
     box.append(row, status);
   }
 }
@@ -150,7 +150,7 @@ export function renderVaultCompact(box: HTMLElement, view: VaultView, rerender: 
 /** The settings page's vault section: every operation. */
 export function renderVaultSection(box: HTMLElement, view: VaultView, rerender: () => void): void {
   box.replaceChildren();
-  box.append(el('h2', undefined, 'secrets vault'));
+  box.append(el('h2', undefined, 'Secrets vault'));
   if (view.state === 'none') {
     box.append(setupForm(rerender));
     return;
@@ -163,7 +163,7 @@ export function renderVaultSection(box: HTMLElement, view: VaultView, rerender: 
   if (view.state === 'locked') {
     box.append(unlockForm(view, rerender));
     const forgot = el('details');
-    forgot.append(el('summary', 'muted', 'forgot the passphrase?'));
+    forgot.append(el('summary', 'muted', 'Forgot the passphrase?'));
     forgot.append(resetForm(rerender, false));
     box.append(forgot);
     return;
@@ -171,12 +171,12 @@ export function renderVaultSection(box: HTMLElement, view: VaultView, rerender: 
   const status = el('div', 'status');
   const row = el('div', 'row');
   row.append(el('span', 'grow', `Unlocked until ${untilText(view.expiresAt)}.`));
-  row.append(action('lock now', status, () => ask({ type: 'vault.lock' }), rerender));
+  row.append(action('Lock now', status, () => ask({ type: 'vault.lock' }), rerender));
   box.append(row, status);
   box.append(grantsList(view));
 
   const lockRow = el('div', 'row');
-  lockRow.append(el('label', 'grow', 'lock after (unused)'));
+  lockRow.append(el('label', 'grow', 'Lock after (unused)'));
   const select = el('select');
   for (const ms of LOCK_AFTER_CHOICES) {
     const o = el('option', undefined, lockAfterLabel(ms));
@@ -188,21 +188,21 @@ export function renderVaultSection(box: HTMLElement, view: VaultView, rerender: 
   select.addEventListener('change', async () => {
     const answer = await ask({ type: 'vault.setLockAfter', ms: Number(select.value) });
     lockStatus.className = answer.ok ? 'status ok' : 'status error';
-    lockStatus.textContent = answer.ok ? 'saved' : answer.error;
+    lockStatus.textContent = answer.ok ? 'Saved' : answer.error;
     if (answer.ok) rerender();
   });
   lockRow.append(select);
   box.append(lockRow, el('div', 'muted', 'It always locks 12 hours after you unlock it, when the browser restarts, and when the extension updates.'), lockStatus);
 
   const change = el('details');
-  change.append(el('summary', undefined, 'change the passphrase'));
+  change.append(el('summary', undefined, 'Change the passphrase'));
   {
-    const current = passwordInput('current passphrase', 'current-password');
-    const next = passwordInput('new passphrase', 'new-password');
-    const again = passwordInput('new passphrase again', 'new-password');
+    const current = passwordInput('Current passphrase', 'current-password');
+    const next = passwordInput('New passphrase', 'new-password');
+    const again = passwordInput('New passphrase again', 'new-password');
     const st = el('div', 'status');
-    change.append(current, next, again, action('change it', st, async () => {
-      if (next.value !== again.value) return { ok: false, error: 'the two new passphrases differ' };
+    change.append(current, next, again, action('Change it', st, async () => {
+      if (next.value !== again.value) return { ok: false, error: 'The two new passphrases differ.' };
       const msg: ToWorker = { type: 'vault.changePassphrase', current: current.value, next: next.value };
       current.value = ''; next.value = ''; again.value = '';
       return ask(msg);
@@ -211,12 +211,12 @@ export function renderVaultSection(box: HTMLElement, view: VaultView, rerender: 
   box.append(change);
 
   const rotate = el('details');
-  rotate.append(el('summary', undefined, 'rotate the encryption key'));
+  rotate.append(el('summary', undefined, 'Rotate the encryption key'));
   {
     rotate.append(el('div', 'muted', 'After a suspected exposure: every secret is encrypted again under a new key. Rotate the secrets themselves with their services too.'));
-    const pass = passwordInput('passphrase', 'current-password');
+    const pass = passwordInput('Passphrase', 'current-password');
     const st = el('div', 'status');
-    rotate.append(pass, action('rotate', st, async () => {
+    rotate.append(pass, action('Rotate', st, async () => {
       const msg: ToWorker = { type: 'vault.rotateKey', passphrase: pass.value };
       pass.value = '';
       return ask(msg);
@@ -225,7 +225,7 @@ export function renderVaultSection(box: HTMLElement, view: VaultView, rerender: 
   box.append(rotate);
 
   const reset = el('details');
-  reset.append(el('summary', 'muted', 'reset the vault'));
+  reset.append(el('summary', 'muted', 'Reset the vault'));
   reset.append(resetForm(rerender, false));
   box.append(reset);
 }
@@ -233,16 +233,16 @@ export function renderVaultSection(box: HTMLElement, view: VaultView, rerender: 
 function resetForm(rerender: () => void, open: boolean): HTMLElement {
   const box = el('div', 'vault-form');
   box.append(el('div', 'soft', 'Reset deletes every secret and every approval and creates a new vault under a new passphrase. Shims that send secrets will need their values entered and their approvals given again.'));
-  const next = passwordInput('new passphrase', 'new-password');
-  const again = passwordInput('new passphrase again', 'new-password');
+  const next = passwordInput('New passphrase', 'new-password');
+  const again = passwordInput('New passphrase again', 'new-password');
   const confirm = el('input');
   confirm.type = 'text';
-  confirm.placeholder = 'type reset to confirm';
+  confirm.placeholder = 'Type reset to confirm';
   confirm.className = 'vault-input';
   const st = el('div', 'status');
-  box.append(next, again, confirm, action('reset the vault', st, async () => {
-    if (confirm.value.trim() !== 'reset') return { ok: false, error: 'type reset to confirm' };
-    if (next.value !== again.value) return { ok: false, error: 'the two passphrases differ' };
+  box.append(next, again, confirm, action('Reset the vault', st, async () => {
+    if (confirm.value.trim() !== 'reset') return { ok: false, error: 'Type reset to confirm.' };
+    if (next.value !== again.value) return { ok: false, error: 'The two passphrases differ.' };
     const msg: ToWorker = { type: 'vault.reset', passphrase: next.value, confirm: 'reset' };
     next.value = ''; again.value = ''; confirm.value = '';
     return ask(msg);

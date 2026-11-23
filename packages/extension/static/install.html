@@ -24,16 +24,16 @@
   </style>
 </head>
 <body>
-  <h1>install a shim</h1>
+  <h1>Install a shim</h1>
   <p class="soft">A <span class="mono">.shim</span> file is a shim exported from the Shim browser or saved by Claude Code. Installing it asks Chrome for access to exactly the sites it names.</p>
   <div id="drop" tabindex="0">
-    <p>drop a <span class="mono">.shim</span> file here, or click to choose one</p>
+    <p>Drop a <span class="mono">.shim</span> file here, or click to choose one</p>
     <input id="file" type="file" accept=".shim,application/json">
   </div>
   <section id="review" hidden></section>
   <section id="result" hidden></section>
   <!-- The install check runs in this sandboxed frame, whose CSP permits the handler syntax probe. -->
-  <iframe id="prepare" src="prepare.html" title="install check" hidden></iframe>
+  <iframe id="prepare" src="prepare.html" title="Install check" hidden></iframe>
   <script src="install.js"></script>
 </body>
 </html>

@@ -56,7 +56,7 @@ function waitForSandbox(deadline: number): Promise<void> {
   return new Promise((resolve, reject) => {
     const tick = (): void => {
       if (sandboxReady) { resolve(); return; }
-      if (Date.now() >= deadline) { reject(new Error('the install check did not start')); return; }
+      if (Date.now() >= deadline) { reject(new Error('The install check did not start.')); return; }
       // The sandbox has an opaque origin, so the target origin is the
       // wildcard; the frame is ours and answers only its parent.
       sandbox.contentWindow?.postMessage({ type: PREPARE_PING }, '*');
@@ -72,7 +72,7 @@ let lastToken = 0;
 /** The mode in force, from the worker, which is the one that measures it. */
 async function modeInForce(): Promise<{ mode: ExtensionMode; vault: boolean }> {
   const answer = await ask({ type: 'mode' });
-  if (!answer.ok || !('mode' in answer)) throw new Error(`could not read the mode: ${answer.ok ? 'no mode in the answer' : answer.error}`);
+  if (!answer.ok || !('mode' in answer)) throw new Error(`Could not read the mode: ${answer.ok ? 'no mode in the answer' : answer.error}`);
   return { mode: answer.mode, vault: 'vault' in answer && answer.vault === true };
 }
 
@@ -93,7 +93,7 @@ async function prepare(text: string): Promise<PreparedInstall | InstallRefusal> 
     };
     const timer = setTimeout(() => {
       done();
-      reject(new Error('the install check did not answer'));
+      reject(new Error('The install check did not answer.'));
     }, Math.max(0, deadline - Date.now()));
     window.addEventListener('message', onAnswer);
     const request: PrepareRequest = { type: 'prepare', token, text, mode, vault };
@@ -111,10 +111,10 @@ function showRefusal(refusal: InstallRefusal, fileName: string): void {
   review.replaceChildren();
   review.hidden = false;
   result.hidden = true;
-  review.append(el('h2', undefined, `cannot install ${fileName}`));
+  review.append(el('h2', undefined, `Cannot install ${fileName}`));
   review.append(el('p', 'error', refusal.error === 'unsupported'
-    ? 'this shim needs something this browser cannot run'
-    : `the file could not be read (${refusal.error})`));
+    ? 'This shim needs something this browser cannot run.'
+    : `The file could not be read (${refusal.error}).`));
   const list = el('ul', 'problems');
   for (const problem of refusal.problems) list.append(el('li', undefined, problem));
   review.append(list);
@@ -124,7 +124,7 @@ function showError(message: string, fileName: string): void {
   review.replaceChildren();
   review.hidden = false;
   result.hidden = true;
-  review.append(el('h2', undefined, `cannot install ${fileName}`));
+  review.append(el('h2', undefined, `Cannot install ${fileName}`));
   review.append(el('p', 'error', message));
 }
 
@@ -132,13 +132,13 @@ function showReview(prepared: PreparedInstall, fileName: string): void {
   review.replaceChildren();
   review.hidden = false;
   result.hidden = true;
-  review.append(el('h2', undefined, `ready to install ${fileName}`));
+  review.append(el('h2', undefined, `Ready to install ${fileName}`));
   const facts = el('dl');
-  facts.append(...describe('name', prepared.name));
-  facts.append(...describe('sites', prepared.hosts.join(', '), true));
-  facts.append(...describe('rules', `${prepared.ruleCount} (${prepared.mutationKinds.join(', ') || 'none'})`));
-  if (prepared.userData.length) facts.append(...describe('saved data', `${prepared.userData.length} row${prepared.userData.length === 1 ? '' : 's'} come with it`));
-  if (typeof prepared.envelope.intent === 'string') facts.append(...describe('intent', prepared.envelope.intent));
+  facts.append(...describe('Name', prepared.name));
+  facts.append(...describe('Sites', prepared.hosts.join(', '), true));
+  facts.append(...describe('Rules', `${prepared.ruleCount} (${prepared.mutationKinds.join(', ') || 'none'})`));
+  if (prepared.userData.length) facts.append(...describe('Saved data', `${prepared.userData.length} row${prepared.userData.length === 1 ? '' : 's'} come with it`));
+  if (typeof prepared.envelope.intent === 'string') facts.append(...describe('Intent', prepared.envelope.intent));
   review.append(facts);
 
   // Each placed secret, worded by Shim for Chrome itself: where the value
@@ -148,19 +148,19 @@ function showReview(prepared: PreparedInstall, fileName: string): void {
   const approvals = new Map<string, HTMLInputElement>();
   if (secrets.length) {
     const box = el('div', 'secrets');
-    box.append(el('h3', undefined, 'secrets it sends'));
+    box.append(el('h3', undefined, 'Secrets it sends'));
     box.append(el('p', 'soft', 'The shim never sees these values. After installing, set a passphrase for the vault and enter each value on the shim\'s settings page.'));
     for (const f of secrets) {
       const item = el('div', 'secret');
       const placement = { origin: f.use.origin, placement: f.use.header !== undefined ? { header: f.use.header } : { query: f.use.query }, format: f.use.format };
-      item.append(el('div', 'secret-label', `the shim calls it: ${f.label}`));
+      item.append(el('div', 'secret-label', `The shim calls it: ${f.label}`));
       item.append(el('div', undefined, `Sent ${describeCredentialUse(f.use)}.`));
       item.append(el('div', 'soft', `Placed in ${placementText(placement)}.`));
       const row = el('label', 'row');
       const check = el('input');
       check.type = 'checkbox';
       check.disabled = f.access === null;
-      row.append(check, el('span', undefined, ' approve sending it now'));
+      row.append(check, el('span', undefined, ' Approve sending it now'));
       item.append(row, el('div', 'muted', accessText(placement)));
       approvals.set(f.key, check);
       box.append(item);
@@ -172,7 +172,7 @@ function showReview(prepared: PreparedInstall, fileName: string): void {
     : 'Installing asks Chrome to let Shim run on these sites. Nothing else is requested.'));
 
   const actions = el('div', 'actions');
-  const install = el('button', 'primary', 'install');
+  const install = el('button', 'primary', 'Install');
   const status = el('span', 'muted');
   install.addEventListener('click', async () => {
     install.disabled = true;
@@ -183,18 +183,18 @@ function showReview(prepared: PreparedInstall, fileName: string): void {
     try {
       granted = await chrome.permissions.request({ origins });
     } catch (err) {
-      status.textContent = `could not ask for site access: ${err instanceof Error ? err.message : String(err)}`;
+      status.textContent = `Could not ask for site access: ${err instanceof Error ? err.message : String(err)}`;
       install.disabled = false;
       return;
     }
     if (!granted) {
-      status.textContent = 'site access was not granted, so the shim was not installed';
+      status.textContent = 'Site access was not granted, so the shim was not installed.';
       install.disabled = false;
       return;
     }
     const answer = await ask({ type: 'install.commit', prepared, provenance: { source: 'file' }, approveGrants: approved.map((f) => f.key) });
     if (!answer.ok) {
-      status.textContent = `the extension refused the install: ${answer.error}`;
+      status.textContent = `The extension refused the install: ${answer.error}`;
       install.disabled = false;
       return;
     }
@@ -206,7 +206,7 @@ function showReview(prepared: PreparedInstall, fileName: string): void {
     if (secrets.length) result.append(el('p', 'soft', 'Open its settings from the Shim popup to set up the vault and enter its secrets.'));
     const unapproved = 'unapproved' in answer && Array.isArray(answer.unapproved) ? answer.unapproved : [];
     if (unapproved.length) result.append(el('p', 'error', `Not approved (no site access): ${unapproved.join(', ')}. Approve them on its settings page.`));
-    const another = el('button', undefined, 'install another');
+    const another = el('button', undefined, 'Install another');
     another.addEventListener('click', () => { result.hidden = true; });
     result.append(another);
   });

@@ -64,26 +64,26 @@ function renderCard(p: PendingConsent): HTMLElement {
       try {
         granted = await chrome.permissions.request({ origins: p.missingOrigins });
       } catch (err) {
-        status.textContent = `could not ask for the site: ${err instanceof Error ? err.message : String(err)}`;
+        status.textContent = `Could not ask for the site: ${err instanceof Error ? err.message : String(err)}`;
       }
       if (!granted) {
-        status.textContent = 'the site was not allowed, so the session was denied';
+        status.textContent = 'The site was not allowed, so the session was denied.';
         await ask({ type: 'attach.answer', id: p.id, answer: 'deny' });
         return;
       }
     }
     const out = await ask({ type: 'attach.answer', id: p.id, answer: choice });
-    status.textContent = out.ok ? (choice === 'deny' ? 'denied' : 'allowed') : `too late: ${out.error}`;
+    status.textContent = out.ok ? (choice === 'deny' ? 'Denied' : 'Allowed') : `Too late: ${out.error}`;
   };
-  const once = el('button', 'primary', 'allow once');
+  const once = el('button', 'primary', 'Allow once');
   once.addEventListener('click', () => { void answer('allow-once'); });
   actions.append(once);
   if (!p.openUrl) {
-    const host = el('button', undefined, `allow on ${p.scope} until Chrome restarts`);
+    const host = el('button', undefined, `Allow on ${p.scope} until Chrome restarts`);
     host.addEventListener('click', () => { void answer('allow-host'); });
     actions.append(host);
   }
-  const deny = el('button', 'danger', 'deny');
+  const deny = el('button', 'danger', 'Deny');
   deny.addEventListener('click', () => { void answer('deny'); });
   actions.append(deny);
   actions.append(status);
