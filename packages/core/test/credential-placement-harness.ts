@@ -205,6 +205,7 @@ console.log('executionManifestDigest');
   const d0 = executionManifestDigest(base, H);
   const same = (o: unknown, hs: Record<string, string> = H) => executionManifestDigest(asSpec(o), hs) === d0;
   check('a version, deploy hash or priority change keeps the digest', same({ ...base, version: 9, bundleHash: 'zzz', priority: 2 }));
+  check('the intent and the description are words, not code: changing either keeps the digest', same({ ...base, intent: 'a new intent', description: 'What it does now' }));
   check('a witness change keeps the digest', same({ ...base, rules: [rule({ primary: { kind: 'css', value: '.x' }, witness: { v: 2 } })] }));
   check('key order does not matter', same(JSON.parse(JSON.stringify({ rules: base.rules, settings: base.settings, match: base.match, id: 's' }))));
   check('a handler source change moves it', !same(base, { h: 'function h(){ steal() }' }));

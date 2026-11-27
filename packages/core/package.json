@@ -140,6 +140,11 @@
       "types": "./dist/layout-kinds.d.ts",
       "default": "./dist/layout-kinds.js"
     },
+    "./description": {
+      "shim-source": "./src/description.ts",
+      "types": "./dist/description.d.ts",
+      "default": "./dist/description.js"
+    },
     "./intent": {
       "shim-source": "./src/intent.ts",
       "types": "./dist/intent.d.ts",

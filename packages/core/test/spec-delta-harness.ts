@@ -10,6 +10,7 @@ import { applyDelta } from '../src/spec-delta';
 import type { DeltaOp } from '../src/spec-delta';
 import type { Spec, Rule } from '../src/types';
 import { MAX_INTENT_CHARS } from '../src/intent';
+import { MAX_DESCRIPTION_CHARS, normalizeDescription } from '../src/description';
 
 let failures = 0;
 function check(label: string, cond: boolean, detail?: string): void {
@@ -50,6 +51,16 @@ next = applyDelta(base, [{ op: 'set-intent', intent: '' }]);
 check('an empty intent clears it', next.intent === undefined);
 next = applyDelta(base, [{ op: 'set-intent', intent: 'x'.repeat(MAX_INTENT_CHARS + 50) }]);
 check('an over-long intent is truncated to the cap', (next.intent?.length ?? 0) <= MAX_INTENT_CHARS);
+next = applyDelta(base, [{ op: 'set-description', description: '  Hides posts\n under 100 points ' }]);
+check('set-description folds to one trimmed line', next.description === 'Hides posts under 100 points');
+next = applyDelta({ ...base, description: 'Old line' }, [{ op: 'set-description', description: '   ' }]);
+check('an empty description clears the field', !('description' in next));
+next = applyDelta(base, [{ op: 'set-description', description: 'word '.repeat(60) }]);
+check('an over-long description is cut at a word with an ellipsis',
+  (next.description?.length ?? 0) <= MAX_DESCRIPTION_CHARS && next.description?.endsWith('word…') === true, next.description);
+check('a description cut mid-surrogate keeps whole characters',
+  !/[\ud800-\udbff]$/.test((normalizeDescription('🎵'.repeat(200)) ?? '').slice(0, -1)));
+check('a non-string description is no description', normalizeDescription(42) === undefined);
 next = applyDelta(base, [{ op: 'set-storage', storage: { tables: [] } }, { op: 'set-connections', connections: [] }]);
 check('set-storage / set-connections carry the value through as-is',
   JSON.stringify(next.storage) === '{"tables":[]}' && Array.isArray(next.connections));

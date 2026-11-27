@@ -30,6 +30,14 @@ let res = lintSpec(clean);
 check('clean: no errors', res.errors.length === 0, JSON.stringify(res.errors));
 check('clean: no warnings', res.warnings.length === 0, JSON.stringify(res.warnings));
 
+console.log('description');
+res = lintSpec({ ...clean, description: 'Hides posts under 100 points' });
+check('a one-line description lints clean', res.errors.length === 0 && res.warnings.length === 0, JSON.stringify(res));
+res = lintSpec({ ...clean, description: 42 });
+check('a non-string description is an error', res.errors.some((e) => e.includes('"description" must be a string')), JSON.stringify(res.errors));
+res = lintSpec({ ...clean, description: 'Hides posts\nunder 100 points' });
+check('a multi-line description warns with its stored form', res.warnings.some((w) => w.includes('"Hides posts under 100 points"')), JSON.stringify(res.warnings));
+
 console.log('match.paths');
 const hide = [{ id: 'a', anchor: { primary: { kind: 'css', value: '.x' } }, mutations: [{ kind: 'hide' }] }];
 res = lintSpec({ match: { hosts: ['a.com'], paths: ['/history', '!re:\\?debug'] }, rules: hide });

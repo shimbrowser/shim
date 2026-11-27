@@ -19,8 +19,10 @@ import { credentialUseBinding } from './credential-placement';
 import { deleteManagedKeys } from './managed-anchor';
 import { isRecord } from './is-record';
 
-// Top-level spec fields that never change what runs.
-const UNMANAGED_TOP_LEVEL = new Set(['version', 'bundleHash', 'priority', '__cssPriority', 'autoRepair', 'intent']);
+// Top-level spec fields that never change what runs. `intent` and
+// `description` are words about the shim, written and rewritten after its rules
+// are: a grant approved for the code holds across them.
+const UNMANAGED_TOP_LEVEL = new Set(['version', 'bundleHash', 'priority', '__cssPriority', 'autoRepair', 'intent', 'description']);
 
 // JSON with object keys sorted at every depth, so a digest doesn't move when
 // a store reorders keys.

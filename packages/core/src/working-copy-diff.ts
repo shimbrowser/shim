@@ -13,10 +13,10 @@
 //   - applyDelta can only replace in place or append, so a rule that moved
 //     (or that sits after a new one) is removed and re-emitted, which
 //     appends it. The resulting rule order is the folder's.
-//   - settings / permissions / intent / storage / connections changes →
-//     their replace-wholesale `set-*` op. They're compared in the form
-//     applyDelta stores them in (an absent settings / permissions list is
-//     `[]`, intent is normalizeIntent'd), so applying the ops always yields a
+//   - settings / permissions / intent / description / storage / connections
+//     changes → their replace-wholesale `set-*` op. They're compared in the
+//     form applyDelta stores them in (an absent settings / permissions list is
+//     `[]`, intent and description are normalized), so applying the ops always yields a
 //     state the same folder diffs against to no ops — re-syncing an unchanged
 //     folder never emits an op (and a commit) again.
 //   - a global shim's shared code space (`sharedHandlers`, name → raw
@@ -54,6 +54,7 @@ import { handlerWorlds, moduleForExpression, moduleToExpression } from './handle
 import { canonicalModule } from './spec-lint';
 import { ruleModules, ruleFormKey } from './rule-form';
 import { normalizeIntent } from './intent';
+import { normalizeDescription } from './description';
 import { hasManagedKeys, withoutManagedKeys, withManagedFingerprint, managedFingerprintOf } from './managed-anchor';
 import {
   readShimFolder, ShimFolderError, anchorDigest, referencedHandlerNames, stableStringify, handlerPath,
@@ -99,7 +100,7 @@ export interface WorkingCopyDiff {
 }
 
 // Declarations with a replace-wholesale op, in the order their ops go out.
-const DECLARATION_FIELDS = ['settings', 'permissions', 'intent', 'storage', 'connections'] as const;
+const DECLARATION_FIELDS = ['settings', 'permissions', 'intent', 'description', 'storage', 'connections'] as const;
 type DeclarationField = (typeof DECLARATION_FIELDS)[number];
 // Never in the folder, never compared: tool-managed or stamped at runtime.
 // (On a global shim `sharedHandlers` is compared, per name, by
@@ -112,11 +113,13 @@ const previousModules = ruleModules;
 const ruleFingerprint = ruleFormKey;
 
 // A declaration as applyDelta would store it: set-settings / set-permissions
-// store a missing list as `[]`, set-intent trims and caps. A malformed value
+// store a missing list as `[]`, set-intent trims and caps, set-description
+// folds to one line and caps. A malformed value
 // passes through unchanged so declarationOp still reports it.
 function canonicalDeclaration(field: DeclarationField, value: unknown): unknown {
   if ((field === 'settings' || field === 'permissions') && value === undefined) return [];
   if (field === 'intent' && typeof value === 'string') return normalizeIntent(value);
+  if (field === 'description' && typeof value === 'string') return normalizeDescription(value);
   return value;
 }
 
@@ -246,6 +249,9 @@ function declarationOp(field: DeclarationField, value: unknown, problems: string
     case 'intent':
       if (value !== undefined && typeof value !== 'string') { problems.push('"intent" must be a string'); return null; }
       return { op: 'set-intent', intent: normalizeIntent(value) };
+    case 'description':
+      if (value !== undefined && typeof value !== 'string') { problems.push('"description" must be a string'); return null; }
+      return { op: 'set-description', description: normalizeDescription(value) };
     case 'storage':
       return { op: 'set-storage', storage: value };
     case 'connections':

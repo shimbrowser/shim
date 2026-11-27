@@ -27,6 +27,7 @@
 // `syntaxProbe` (syntax-probe.ts), which gives vm.Script's diagnostics
 // without `vm`.
 
+import { MAX_DESCRIPTION_CHARS, normalizeDescription } from './description';
 import { referencesApiAi, apiDbConnectionNames, apiFetchCalls } from './capability-refs';
 import { declaredFetchHosts, fetchPatternsCovering, fetchPermissionProblem } from './fetch-declaration';
 import type { Spec, Rule, Mutation, AnchorSpec } from './types';
@@ -925,6 +926,22 @@ function lintSpec(spec: unknown, carriedHandlers?: unknown, options: LintOptions
     if (scoped && s?.global === true) errors.push('match.paths can\'t limit a global shim — its reach is set per site');
     if (scoped && pathScopeRouteRule(s) !== null) {
       errors.push(`match.paths can't limit a shim with a virtual route (rule "${pathScopeRouteRule(s) ?? ''}") — the route's page would be blank where the shim doesn't run`);
+    }
+  }
+
+  // The one-line description (description.ts). Stored folded and capped, so
+  // only a non-string is an error; a line that would be cut or folded warns,
+  // since the list shows the stored form, not what was written.
+  const description: unknown = s?.description;
+  if (description !== undefined) {
+    if (typeof description !== 'string') {
+      errors.push(`"description" must be a string — got ${shapeName(description)}`);
+    } else {
+      const stored = normalizeDescription(description);
+      if (stored === undefined) warnings.push('"description" is empty, so it is dropped');
+      else if (stored !== description) {
+        warnings.push(`"description" is stored as one line of at most ${MAX_DESCRIPTION_CHARS} characters, so it will read "${stored}". Write one short sentence saying what the shim does for the person.`);
+      }
     }
   }
 

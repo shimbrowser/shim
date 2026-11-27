@@ -141,15 +141,16 @@ check('remove the old id, add the new one, no witness carried across ids',
   kinds(applied.ops) === 'remove-rule:c add-rule:c2' && applied.ops[1]?.rule?.anchor?.witness === undefined, kinds(applied.ops));
 
 console.log('declaration edits');
-applied = expectApplied('permissions, intent, settings, storage, connections', withSpec((spec) => {
+applied = expectApplied('permissions, intent, description, settings, storage, connections', withSpec((spec) => {
   spec.permissions = [];
   spec.intent = 'hide junk and add notes';
+  spec.description = 'Hides the junk and keeps notes';
   spec.settings = [{ key: 'k', type: 'string' }];
   spec.storage = { tables: [{ name: 'notes', columns: [{ name: 'id', type: 'integer' }] }] };
   spec.connections = [{ name: 'remote', engine: 'postgres' }];
 }));
 check('one set-* op each, in a fixed order',
-  applied.ops.map((o) => o.op).join() === 'set-settings,set-permissions,set-intent,set-storage,set-connections', applied.ops.map((o) => o.op).join());
+  applied.ops.map((o) => o.op).join() === 'set-settings,set-permissions,set-intent,set-description,set-storage,set-connections', applied.ops.map((o) => o.op).join());
 applied = expectApplied('a removed declaration', withSpec((spec) => { delete spec.intent; }));
 check('clears it', kinds(applied.ops) === 'set-intent:' && applied.next.intent === undefined, kinds(applied.ops));
 // Re-syncing the same folder onto the state its ops produced must be a no-op —
@@ -169,6 +170,11 @@ settled = settles('an intent with surrounding whitespace', withSpec((spec) => { 
 check('emits the trimmed intent', settled.length === 1 && settled[0]?.intent === 'hide more junk', JSON.stringify(settled));
 settled = settles('an over-long intent', withSpec((spec) => { spec.intent = 'x'.repeat(MAX_INTENT_CHARS + 50); }));
 check('emits the truncated intent', settled.length === 1 && (settled[0]?.intent?.length ?? 0) <= MAX_INTENT_CHARS, JSON.stringify(settled[0]?.intent?.length));
+settled = settles('a description over two lines', withSpec((spec) => { spec.description = ' Hides the\n  junk '; }));
+check('emits it folded to one line', settled.length === 1 && settled[0]?.op === 'set-description' && settled[0]?.description === 'Hides the junk', JSON.stringify(settled));
+settled = settles('a removed description', withSpec((spec) => { delete spec.description; }), { spec: { ...WORKING, description: 'Hides junk' } });
+check('clears it', settled.length === 1 && settled[0]?.op === 'set-description' && settled[0]?.description === undefined, JSON.stringify(settled));
+rejects('a description that isn\'t text', 'malformed-shim-folder', () => diffWorkingCopy(state, withSpec((spec) => { (spec as unknown as Record<string, unknown>).description = 3; })), '"description" must be a string');
 settled = settles('only whitespace changed around the stored intent', withSpec((spec) => { spec.intent = ' hide junk '; }));
 check('is no change', settled.length === 0, kinds(settled));
 rejects('settings that aren\'t an array', 'malformed-shim-folder', () => diffWorkingCopy(state, withSpec((spec) => { (spec as unknown as Record<string, unknown>).settings = {}; })), '"settings" must be an array');

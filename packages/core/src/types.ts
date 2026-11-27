@@ -167,6 +167,10 @@ export interface Spec {
   // A distilled, human-readable statement of what this shim is for (Spec A).
   // Optional + back-compat: absent = today's behavior. Travels on export.
   intent?: string;
+  // One plain-English line saying what the shim does for the person, shown
+  // under its name in lists (description.ts). Optional + back-compat: absent =
+  // the list falls back to the intent's first sentence. Travels on export.
+  description?: string;
   // Global shims: marks this spec as a shared
   // identity with per-host rule implementations.
   // Optional + back-compat: absent = a normal, single-host shim — `true`

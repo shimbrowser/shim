@@ -6,6 +6,7 @@
 
 import type { Spec, Rule } from './types';
 import { normalizeIntent } from './intent';
+import { normalizeDescription } from './description';
 
 // One entry in an authoring turn's ops list (`emit_shim_delta`'s payload).
 // Flat optional-field shape — mirrors AnchorSpec in
@@ -26,6 +27,8 @@ export interface DeltaOp {
   settings?: unknown[];
   permissions?: string[];
   intent?: string;
+  // `set-description`: the shim's one-line, plain-English summary.
+  description?: string;
   // Per-shim SQLite declaration: the whole
   // `spec.storage` value, replaced wholesale by `set-storage`. Deliberately
   // `unknown` — the same loose shape `Spec.storage` carries, validated by
@@ -59,7 +62,8 @@ export interface DeltaOp {
 
 // Apply a spec delta: rule ops (add-rule / remove-rule / update-rule) and the
 // replace-wholesale declaration ops (set-settings / set-permissions /
-// set-intent / set-storage / set-connections / set-match / set-paths), plus the shared
+// set-intent / set-description / set-storage / set-connections / set-match /
+// set-paths), plus the shared
 // code-space upserts. Returns a new spec; the input is never mutated.
 export function applyDelta(spec: Spec, ops: DeltaOp[] | undefined): Spec {
   const rules = [...(spec.rules || [])];
@@ -69,6 +73,8 @@ export function applyDelta(spec: Spec, ops: DeltaOp[] | undefined): Spec {
   let permissionsTouched = false;
   let intent = spec.intent;
   let intentTouched = false;
+  let description = spec.description;
+  let descriptionTouched = false;
   let sharedHandlers = spec.sharedHandlers;
   let sharedHandlersTouched = false;
   let storage = spec.storage;
@@ -112,6 +118,12 @@ export function applyDelta(spec: Spec, ops: DeltaOp[] | undefined): Spec {
       // truncates an over-long one; it never throws.
       intent = normalizeIntent(op.intent);
       intentTouched = true;
+    } else if (op.op === 'set-description') {
+      // Replace the shim's one-line summary. Free prose like the intent:
+      // normalizeDescription folds it to one line, caps it, and clears a
+      // non-string or empty value; it never throws.
+      description = normalizeDescription(op.description);
+      descriptionTouched = true;
     } else if (op.op === 'set-storage') {
       // Replace the whole storage DECLARATION (the shim's table set) — the
       // exact same replace-wholesale contract as set-settings above, and the
@@ -191,6 +203,12 @@ export function applyDelta(spec: Spec, ops: DeltaOp[] | undefined): Spec {
   if (settingsTouched) next.settings = settings;
   if (permissionsTouched) next.permissions = permissions;
   if (intentTouched) next.intent = intent;
+  if (descriptionTouched) {
+    // A cleared description is no field, not an undefined one, so it stays
+    // out of the stored JSON and a folder diff reads it as unchanged.
+    if (description === undefined) delete next.description;
+    else next.description = description;
+  }
   if (sharedHandlersTouched) next.sharedHandlers = sharedHandlers;
   if (storageTouched) next.storage = storage;
   if (connectionsTouched) next.connections = connections;

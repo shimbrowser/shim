@@ -164,8 +164,8 @@ Rules of the folder:
   `aux`, `nul`, `com0`–`com9`, `lpt0`–`lpt9`, in any case) are refused, and two names that
   differ only in case (`markPlayed` and `markplayed`) count as the same name.
 - **Rule ids** are short kebab-case slugs, unique within the shim (`hide-sidebar`).
-- **What you may change:** `rules`, `match.hosts` (where allowed), `match.paths` (attach only, not headless) and the declarations `intent`, `settings`,
-  `permissions`, `storage`, `connections`. `id` is fixed (`not-editable`).
+- **What you may change:** `rules`, `match.hosts` (where allowed), `match.paths` (attach only, not headless) and the declarations `intent`, `description`,
+  `settings`, `permissions`, `storage`, `connections`. `id` is fixed (`not-editable`).
 - **On a global shim** (`"global": true`), you may also change `sharedHandlers`: an object
   of function sources (`{ "<name>": "function <name>(…) { … }" }`, never `__proto__`) that
   every site's handlers call as `api.shared.<name>(…)`. It is the one piece of code every
@@ -180,10 +180,10 @@ Rules of the folder:
   folder. Hidden files (`.git`, `.shim-state.json`, editor swap files) are ignored; any
   other unexpected file is refused.
 - **Rules keep the folder's order.** Moving a rule in `shim.json` moves it in the shim.
-- **Set `intent`.** Every shim should carry a one-paragraph statement of purpose — the
-  goal and what it acts on, in plain language. Write it for a new shim, refresh it when the
-  purpose materially changes. Never put secrets or the user's data in it: it travels when
-  the shim is shared, and Shim uses it to repair the shim when the site changes.
+- **Set `intent` and `description`.** `intent`: a paragraph of purpose, which Shim also
+  uses for repair. `description`: one line under 80 characters of what the person gets
+  ("Hides posts under 100 points"), shown in Shim's list. Set both on a new shim; refresh
+  them as its purpose changes; keep secrets and user data out (both travel).
 
 ## 3. The evidence, and the verification duty
 
