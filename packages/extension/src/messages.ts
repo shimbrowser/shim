@@ -1,5 +1,5 @@
 // The messages between the extension's parts: the page runtime, the popup
-// and the install page send; the service worker answers. Every answer is
+// and the settings page send; the service worker answers. Every answer is
 // `{ ok: true, … }` or `{ ok: false, error }`, and the worker never acts on
 // a message it cannot narrow. A message names no page of its own: the
 // worker takes the sender's host and origin from the sender Chrome attaches
@@ -31,13 +31,22 @@ export type ToWorker =
   | { type: 'fetch'; shimId: string; url: unknown; opts?: unknown }
   /** An engine event the page reports (rule status, rebases, errors). */
   | { type: 'event'; shimId: string; kind: string; payload: Record<string, unknown> }
-  /** The install page: the mode in force, to prepare against. */
+  /** Add a shim: the mode in force, to prepare against. */
   | { type: 'mode' }
   | { type: 'shims.list' }
   | { type: 'shims.setEnabled'; id: string; enabled: boolean }
+  /** Puts these shims in this order, top first, among the places they hold. */
+  | { type: 'shims.reorder'; ids: string[] }
   | { type: 'shims.uninstall'; id: string }
+  /**
+   * The popup's Remove: the shim stops at once and leaves the lists, and is
+   * deleted for good once the undo window passes (REMOVE_UNDO_MS), unless
+   * `shims.undoRemove` brings it back as it was.
+   */
+  | { type: 'shims.remove'; id: string }
+  | { type: 'shims.undoRemove'; id: string }
   /** The shim as a `.shim` file (its spec as rebased, its handlers, its saved data): repair in Shim, or keep. */
-  | { type: 'shims.export'; id: string }
+  | { type: 'shims.export'; id: string; withData?: boolean }
   /** The shim's restorable snapshots. */
   | { type: 'shims.versions'; id: string }
   /** The settings page: the shim's declared fields with the values in force. */
@@ -48,7 +57,7 @@ export type ToWorker =
   | { type: 'settings.clear'; id: string; key: string }
   /** A restore is a forward change: the current spec is snapshotted, the chosen one becomes the next version. */
   | { type: 'shims.restore'; id: string; version: number }
-  /** The install page, after the user granted the hosts: write and register. */
+  /** Add a shim, after the user granted the hosts: write and register. */
   /**
    * `approveGrants`: the placed secrets the user approved on the review, in
    * the same click that asked Chrome for their sites' access (the worker
@@ -58,6 +67,11 @@ export type ToWorker =
   /** The popup: whether the bridge to Claude Code is on, and its state. */
   | { type: 'bridge.status' }
   | { type: 'bridge.setEnabled'; enabled: boolean }
+  /** Forget a site allowed "until Chrome restarts": its next session asks again. */
+  | { type: 'bridge.forget'; scope: string }
+  /** The open coding-agent sessions, with the tab each one works on. */
+  | { type: 'sessions.list' }
+  | { type: 'sessions.stop'; sessionId: string }
   /** The attach card: the requests waiting for an answer, and the answer to one. */
   | { type: 'attach.pending' }
   | { type: 'attach.answer'; id: string; answer: 'allow-once' | 'allow-host' | 'deny' }
@@ -174,10 +188,16 @@ export interface ShimSummary {
   version: number;
   /** Rules held for review: the ladder could not re-find their target after a site change. */
   review: ReviewItem[];
+  /** The spec's one-line description, when it has one. */
+  description?: string;
+  /** The spec's statement of purpose, when it has one. */
+  intent?: string;
   /** Fields the shim's settings declaration has: the popup links its settings page when there are any. */
   settingsCount: number;
   /** A required setting has no value and no default: the shim needs setup before it does what it says. */
   needsSetup: boolean;
+  /** What that setup is: a secret (its API key) or another setting. */
+  setupNeed: 'key' | 'settings' | null;
   /**
    * A vault shim (it declares a secret) runs in a world of its own, which
    * only a page load creates: changes reach open pages when they reload.
@@ -185,6 +205,26 @@ export interface ShimSummary {
    * shims could run on one page), or null when it was admitted.
    */
   vault?: { overlapping: string[] | null };
+  /** A shim that sends a secret, held back while the vault is locked. */
+  waitingForVault: boolean;
+}
+
+/** How long a removed shim can be brought back before it is deleted. */
+export const REMOVE_UNDO_MS = 10_000;
+
+/** One open coding-agent session, as the popup and the settings page show it. */
+export interface SessionView {
+  sessionId: string;
+  agent: string;
+  intent: string;
+  shimId: string;
+  shimName: string;
+  /** The shim was made by this session and isn't committed yet. */
+  created: boolean;
+  /** The tab it works on, while its page is open. */
+  tabId: number | null;
+  hostname: string | null;
+  startedAt: number | null;
 }
 
 export interface ReviewItem {
@@ -200,7 +240,7 @@ export interface VaultView {
   expiresAt: number | null;
   lockAfterMs: number;
   /** What unlocking enables: every current grant, by shim name and plain description. */
-  grants: Array<{ shimId: string; shimName: string; label: string; description: string }>;
+  grants: Array<{ shimId: string; shimName: string; key: string; label: string; description: string; host: string }>;
   /** Whether the vault is turned on in this build; until it is, nothing installs a secret-bearing shim. */
   enabled: boolean;
 }
@@ -209,6 +249,16 @@ export interface VaultView {
 export type VersionSummary = Pick<VersionRecord, 'version' | 'at' | 'reason'>;
 
 /** The bridge as the popup shows it. */
+/** A removal that can still be undone: the shim, where it ran, and when Undo ends. */
+export interface RemovingShim {
+  id: string;
+  name: string;
+  hosts: string[];
+  /** It keeps secrets: undoing it starts it only with the next page load. */
+  vault: boolean;
+  until: number;
+}
+
 export interface BridgeStatus {
   enabled: boolean;
   /** The native host is connected (the extension's port to it is open). */
@@ -216,14 +266,17 @@ export interface BridgeStatus {
   /** Why the last connection attempt failed, when it did. */
   error: string | null;
   sessions: number;
+  /** Sites allowed "until Chrome restarts": a session there opens without asking. */
+  allowedSites: string[];
 }
 
 export type WorkerAnswer =
   | BundleAnswer
   | { ok: true; bridge: BridgeStatus }
   | { ok: true; pending: PendingConsent[] }
+  | { ok: true; sessions: SessionView[] }
   | { ok: true; value: unknown }
-  | { ok: true; mode: ExtensionMode; shims: ShimSummary[] }
+  | { ok: true; mode: ExtensionMode; shims: ShimSummary[]; removing?: RemovingShim[] }
   | { ok: true; mode: ExtensionMode; vault?: boolean }
   /** An install; `unapproved`: approved keys whose grant was not written (no site access). */
   | { ok: true; id: string; unapproved?: string[] }

@@ -2,38 +2,9 @@
 <html lang="en">
 <head>
   <meta charset="utf-8">
-  <title>Install a shim</title>
-  <link rel="stylesheet" href="ui.css">
-  <style>
-    body { max-width: 640px; margin: 0 auto; padding: 32px 20px 60px; }
-    #drop {
-      border: 2px dashed var(--border); border-radius: 12px; padding: 40px 20px; text-align: center;
-      background: var(--surface-raised); cursor: pointer;
-    }
-    #drop.over { border-color: var(--accent); background: var(--accent-soft); }
-    #file { display: none; }
-    dl { display: grid; grid-template-columns: max-content 1fr; gap: 4px 14px; margin: 8px 0; }
-    dt { color: var(--text-soft); }
-    dd { margin: 0; }
-    .actions { display: flex; gap: 8px; margin-top: 14px; }
-    .secrets { border: 1px solid var(--accent); border-radius: var(--radius); padding: 8px 12px; margin: 10px 0; display: grid; gap: 8px; background: var(--surface); }
-    .secrets h3 { margin: 0; font-size: 13px; }
-    .secret { display: grid; gap: 3px; padding-top: 6px; border-top: 1px solid var(--border-soft); }
-    .secret-label { font-size: 12px; color: var(--text-soft); }
-    .secret .row { display: flex; align-items: center; gap: 4px; }
-  </style>
+  <title>Add a shim</title>
+  <!-- Adding a shim moved to the settings page; old links land there. -->
+  <meta http-equiv="refresh" content="0; url=settings.html#add">
 </head>
-<body>
-  <h1>Install a shim</h1>
-  <p class="soft">A <span class="mono">.shim</span> file is a shim exported from the Shim browser or saved by Claude Code. Installing it asks Chrome for access to exactly the sites it names.</p>
-  <div id="drop" tabindex="0">
-    <p>Drop a <span class="mono">.shim</span> file here, or click to choose one</p>
-    <input id="file" type="file" accept=".shim,application/json">
-  </div>
-  <section id="review" hidden></section>
-  <section id="result" hidden></section>
-  <!-- The install check runs in this sandboxed frame, whose CSP permits the handler syntax probe. -->
-  <iframe id="prepare" src="prepare.html" title="Install check" hidden></iframe>
-  <script src="install.js"></script>
-</body>
+<body></body>
 </html>

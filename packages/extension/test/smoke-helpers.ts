@@ -157,30 +157,106 @@ export async function workerOf(ctx: BrowserContext, timeoutMs = 15000): Promise<
   throw new Error(`the extension's service worker was never ready: ${last}`);
 }
 
+export interface Review {
+  page: Page;
+  /** `review`: ready to add; `blocked`: needs user scripts; `refused`: can't be added. */
+  state: 'review' | 'blocked' | 'refused';
+  /** "Ready to install <name>", "Needs user scripts: <name>" or "Cannot install: <why>", for a check's detail. */
+  heading: string;
+  /** The shim's name as the review shows it ('' when refused). */
+  name: string;
+  /** The "What it can do" rows' titles ("Runs on 127.0.0.1", "Runs code on the page", …). */
+  facts: string[];
+  /** The refusal's technical details, one line each. */
+  problems: string[];
+}
+
 export interface Installer {
-  /** Open the install page, give it `file`, and answer the review heading. The page stays open. */
-  install(file: string): Promise<{ page: Page; heading: string }>;
+  /** Open Add a shim on the settings page, give it `file`, and answer what the page shows. The page stays open. */
+  install(file: string): Promise<Review>;
   /** Install `file` to the end, through the page's own button. */
   installAll(file: string): Promise<void>;
+  /** Click Add on a review and wait for the added screen (its heading) or the shim's page ('shim page'). */
+  commit(page: Page): Promise<string>;
+}
+
+/** What Add a shim shows once a file is read: the review, the user-scripts block or the refusal. */
+export async function readReview(page: Page): Promise<Review> {
+  await page.waitForSelector('#add-review, #add-blocked, #add-refused', { timeout: 15000 });
+  const state: Review['state'] = (await page.$('#add-refused')) ? 'refused' : (await page.$('#add-blocked')) ? 'blocked' : 'review';
+  const name = state === 'refused' ? '' : ((await page.textContent('#add-name')) ?? '');
+  const facts = state === 'review' ? await page.$$eval('#add-review .text-md.font-medium', (n) => n.map((x) => x.textContent ?? '')) : [];
+  const problems = await page.$$eval('#add-details li', (li) => li.map((x) => x.textContent ?? ''));
+  const why = state === 'refused' ? ((await page.textContent('#add-refused')) ?? '') : '';
+  const heading = state === 'review' ? `Ready to install ${name}` : state === 'blocked' ? `Needs user scripts: ${name}` : `Cannot install: ${why}`;
+  return { page, state, heading, name, facts, problems };
 }
 
 export function installer(ctx: BrowserContext, extId: string): Installer {
-  const install = async (file: string): Promise<{ page: Page; heading: string }> => {
+  const install = async (file: string): Promise<Review> => {
     const page = await ctx.newPage();
-    await page.goto(`chrome-extension://${extId}/install.html`);
-    await page.setInputFiles('#file', file);
-    await page.waitForSelector('#review:not([hidden]) h2');
-    const heading = (await page.textContent('#review h2')) ?? '';
-    return { page, heading };
+    await page.goto(`chrome-extension://${extId}/settings.html#add`);
+    await page.setInputFiles('#add-file', file);
+    return readReview(page);
+  };
+  // A shim with keys, "set up right after adding" left on, goes straight to its page;
+  // anything else ends on the added screen. Answers that screen's heading, or 'shim page'.
+  const commit = async (page: Page): Promise<string> => {
+    await page.click('#add-commit');
+    await page.waitForSelector('#add-done, [id^="secret-"]', { timeout: 15000 });
+    if (await page.$('#add-done')) return (await page.textContent('#add-done .text-display')) ?? '';
+    return 'shim page';
   };
   const installAll = async (file: string): Promise<void> => {
-    const { page, heading } = await install(file);
-    if (!heading.startsWith('Ready to install')) throw new Error(`not ready: ${heading}`);
-    await page.click('#review button.primary');
-    await page.waitForSelector('#result:not([hidden]) h2', { timeout: 15000 });
-    await page.close();
+    const review = await install(file);
+    if (review.state !== 'review') throw new Error(`not ready: ${review.heading} ${review.problems.join('; ')}`);
+    await commit(review.page);
+    await review.page.close();
   };
-  return { install, installAll };
+  return { install, installAll, commit };
+}
+
+/** Sends `msg` to the worker from an extension page, as the pages do. */
+export function askFrom<T>(page: Page, msg: unknown): Promise<T> {
+  return page.evaluate((m) => chrome.runtime.sendMessage(m), msg) as Promise<T>;
+}
+
+/** The settings page at `hash` (shims, add, vault, agents, scripts, about, shim/<id>), loaded. */
+export async function settingsOf(ctx: BrowserContext, extId: string, hash = 'shims'): Promise<Page> {
+  const page = await ctx.newPage();
+  await page.goto(`chrome-extension://${extId}/settings.html#${hash}`);
+  await page.waitForSelector('main h1');
+  return page;
+}
+
+/** The names All shims lists, in order. */
+export function listedNames(page: Page): Promise<string[]> {
+  return page.$$eval('[data-shim]', (n) => n.map((x) => x.getAttribute('data-name') ?? ''));
+}
+
+/** The row of the shim named `name` on All shims or in the popup. */
+export function rowOf(name: string): string {
+  return `[data-shim][data-name=${JSON.stringify(name)}]`;
+}
+
+/** Flips the switch of the shim named `name` and waits for it to read `on`. */
+export async function toggleShim(page: Page, name: string, on: boolean): Promise<void> {
+  const sw = `${rowOf(name)} [role=switch]`;
+  await page.click(sw);
+  await page.waitForSelector(`${sw}[aria-checked="${on}"]`);
+}
+
+/**
+ * The popup as it opens over `site`: the popup shows only the active tab's
+ * site, so the site's page is brought to the front before the popup loads.
+ */
+export async function popupOver(ctx: BrowserContext, extId: string, site: Page): Promise<Page> {
+  const popup = await ctx.newPage();
+  await popup.goto(`chrome-extension://${extId}/popup.html`);
+  await site.bringToFront();
+  await popup.reload();
+  await popup.waitForSelector('#site-host, #popup-first, #popup-internal, #popup-error');
+  return popup;
 }
 
 /**
@@ -238,13 +314,6 @@ export async function setExtensionEnabled(ctx: BrowserContext, extId: string, en
   } finally {
     await settings.close();
   }
-}
-
-export async function popupOf(ctx: BrowserContext, extId: string): Promise<Page> {
-  const popup = await ctx.newPage();
-  await popup.goto(`chrome-extension://${extId}/popup.html`);
-  await popup.waitForSelector('#mode:not(:empty)');
-  return popup;
 }
 
 /** Poll `read` until `want` holds or the deadline passes; answers the last reading. */

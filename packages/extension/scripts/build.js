@@ -11,11 +11,13 @@
 //                            built here from the same source with the same
 //                            options, so it is the bundle the other hosts run
 //   dist/popup.html|js       the popup
-//   dist/install.html|js     the install page
-//   dist/settings.html|js    a shim's settings page (opened from the popup)
+//   dist/install.html        a redirect to the settings page's Add a shim, for old links
+//   dist/settings.html|js    the settings page: every shim, Add a shim, the vault, agents
 //   dist/prepare.html|js     the install check, a sandboxed page (its CSP permits the syntax probe)
 //   dist/attach.html|js      the attach card: a session asks, the user answers here
-//   dist/ui.css              their stylesheet
+//   dist/ui.css              their stylesheet: Tailwind over the Shim browser's
+//                            tokens (src/ui/styles/tailwind.css), compiled here
+//   dist/fonts/              the brand faces that stylesheet names
 //   dist/icons/              the toolbar icon, the browser's, in the manifest's sizes
 //
 // dist/ is what ships, so it carries no test surface. dist-test/ is the same
@@ -44,12 +46,30 @@ const ENTRIES = {
   sw: 'sw.ts',
   content: 'content.ts',
   'vault-content': 'vault-content.ts',
-  popup: 'popup.ts',
-  install: 'install-page.ts',
+  popup: 'popup/main.tsx',
   prepare: 'prepare.ts',
-  attach: 'attach-page.ts',
-  settings: 'settings-page.ts',
+  attach: 'attach/main.tsx',
+  settings: 'settings/main.tsx',
 };
+
+/** The React pages. */
+const PAGE_ENTRIES = new Set(['popup', 'attach', 'settings']);
+
+const UI_CSS = path.join(SRC, 'ui', 'styles', 'tailwind.css');
+
+/**
+ * The pages' stylesheet: Tailwind compiled over the classes the React sources
+ * name (its own scanner, as the Shim browser's Vite plugin runs it), minified.
+ */
+async function buildCss() {
+  const { compile, optimize } = require('@tailwindcss/node');
+  const { Scanner } = require('@tailwindcss/oxide');
+  const base = path.dirname(UI_CSS);
+  const compiler = await compile(fs.readFileSync(UI_CSS, 'utf8'), { base, onDependency: () => {} });
+  const scanner = new Scanner({ sources: compiler.sources.map((s) => ({ ...s, base: s.base ?? base })) });
+  const css = compiler.build(scanner.scan());
+  return optimize(css, { minify: true }).code;
+}
 
 function coreBuild() {
   const coreRoot = path.dirname(require.resolve('@shimbrowser/core/package.json'));
@@ -68,12 +88,14 @@ function scriptOptions(pkg, testBuild) {
     platform: 'browser',
     target: 'chrome135',
     conditions: ['shim-source'],
-    define: { SHIM_EXTENSION_VERSION: JSON.stringify(pkg.version), SHIM_EXTENSION_TEST_BUILD: String(testBuild) },
     // Folds the flag's dead branches. Without it `if (false) { ... }` stays in
     // the output and tree shaking keeps everything the branch names.
     minifySyntax: true,
     sourcemap: false,
     legalComments: 'inline',
+    // The pages are React (automatic runtime), built for production.
+    jsx: 'automatic',
+    define: { ...{ SHIM_EXTENSION_VERSION: JSON.stringify(pkg.version), SHIM_EXTENSION_TEST_BUILD: String(testBuild) }, 'process.env.NODE_ENV': '"production"' },
     logLevel: 'warning',
   };
 }
@@ -84,11 +106,13 @@ async function buildExtension() {
   fs.rmSync(TEST_DIST, { recursive: true, force: true });
   fs.mkdirSync(DIST, { recursive: true });
 
-  await esbuild.build({
-    ...scriptOptions(pkg, false),
-    entryPoints: Object.fromEntries(Object.entries(ENTRIES).map(([name, file]) => [name, path.join(SRC, file)])),
-    outdir: DIST,
-  });
+  const entries = (names) => Object.fromEntries(names.map((name) => [name, path.join(SRC, ENTRIES[name])]));
+  const pages = Object.keys(ENTRIES).filter((name) => PAGE_ENTRIES.has(name));
+  await esbuild.build({ ...scriptOptions(pkg, false), entryPoints: entries(Object.keys(ENTRIES).filter((name) => !PAGE_ENTRIES.has(name))), outdir: DIST });
+  // The pages carry React and Radix, whose production builds ship unminified:
+  // minified, each is a fraction of the size. The worker and the runtimes stay
+  // readable.
+  await esbuild.build({ ...scriptOptions(pkg, false), minify: true, entryPoints: entries(pages), outdir: DIST });
 
   // The engine, from core's own bundle options (one IIFE, global ShimCore,
   // no Node builtin): the same bytes core's dist/ holds.
@@ -101,6 +125,7 @@ async function buildExtension() {
   const manifest = JSON.parse(fs.readFileSync(path.join(STATIC, 'manifest.json'), 'utf8'));
   manifest.version = manifestVersion(pkg.version);
   fs.writeFileSync(path.join(DIST, 'manifest.json'), JSON.stringify(manifest, null, 2) + '\n');
+  fs.writeFileSync(path.join(DIST, 'ui.css'), await buildCss());
 
   // The harnesses' copy: everything above, with the test worker over sw.js.
   fs.cpSync(DIST, TEST_DIST, { recursive: true });

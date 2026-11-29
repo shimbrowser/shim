@@ -1,0 +1,16 @@
+/* The one stylesheet every Shim for Chrome page links (dist/ui.css): the brand
+ * faces, the semantic tokens, Tailwind's theme and utilities, and its reset.
+ * tokens.css and tailwind-core.css are copies of the Shim browser's, so the
+ * extension's pages read as the same product; keep them in step with it. */
+@layer reset, theme, base, components, utilities;
+@import './fonts.css';
+@import './tokens.css';
+@import './tailwind-core.css';
+@import 'tailwindcss/preflight.css' layer(base);
+
+html, body { background: var(--surface); color: var(--text); font-family: var(--ui); }
+
+/* Chrome sizes the toolbar popup to its page, and a menu (positioned fixed,
+ * in a portal) doesn't count toward it: while one is open, the popup is tall
+ * enough to show the longest. */
+body:has([data-radix-popper-content-wrapper]) .popup-frame { min-height: 440px; }

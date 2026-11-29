@@ -7,7 +7,7 @@ this file adds what is specific to working in this package.
 
 `.claude/skills/chrome-extensions/` is Google's Chrome extension authoring skill, copied
 unmodified. Load it for any change to the manifest, the worker, the content runtime, the
-popup or the install page. Three of its rules are wrong for this extension and are overridden
+popup or the settings page. Three of its rules are wrong for this extension and are overridden
 here:
 
 - **Code execution.** The skill offers blob: and srcdoc iframes as ways around the extension
@@ -34,3 +34,11 @@ here:
 `SHIM_EXTENSION_TEST_BUILD` on, and the browser harnesses load it. Anything that exists only
 for a harness goes behind that flag, in `sw.ts`, and its name joins
 `test/store-build-harness.ts`.
+
+## The pages' look
+
+The popup, the settings page and the agent request window are React, styled like the Shim
+browser's Settings. `src/ui/styles/tokens.css`, `tailwind-core.css`, the components in
+`src/ui/components/` and the fonts are copies of the browser's own, since a package imports
+nothing outside itself. Change the browser's first, then copy it here; a repository check
+fails when they drift.

@@ -12,7 +12,7 @@
 // injected into an open page; it comes with the next load), token rotation
 // (the old document's world torn down, the old token refused, the next load
 // back), disable and enable, admission refusing the 9th overlapping vault
-// shim (named in the popup), and an interrupted reconcile recovered fail
+// shim (said in the popup over the page), and an interrupted reconcile recovered fail
 // closed (no vault shim runs while the accounting is unknown).
 //
 //   npx playwright install chromium   (full Chromium: extensions need it)
@@ -21,7 +21,7 @@
 import path from 'path';
 import type { BrowserContext, Page } from 'playwright';
 import type { PreviewRule } from '@shimbrowser/core/page-host';
-import { workDir, extensionCopy, fixtureServer, shimWriter, css, launch, workerOf, installer, configureExtension, popupOf, settle, sleep } from './smoke-helpers';
+import { workDir, extensionCopy, fixtureServer, shimWriter, css, launch, workerOf, installer, configureExtension, settingsOf, popupOver, rowOf, settle, sleep } from './smoke-helpers';
 import { proxyHost } from './host-proxy';
 
 let failures = 0;
@@ -72,7 +72,7 @@ async function main(): Promise<void> {
   for (const tag of ['A', 'B', 'plain']) await installAll(fileFor(tag));
 
   const ask = async <T>(msg: unknown): Promise<T> => {
-    const popup = await popupOf(ctx, extId);
+    const popup = await settingsOf(ctx, extId);
     try { return await popup.evaluate((m) => chrome.runtime.sendMessage(m), msg) as T; } finally { await popup.close(); }
   };
   const list = async (): Promise<Summary[]> => (await ask<{ shims: Summary[] }>({ type: 'shims.list' })).shims;
@@ -131,10 +131,6 @@ async function main(): Promise<void> {
     check('the default world\'s registrations leave the vault shims out', regs.filter((r) => r.id.startsWith('shim:')).map((r) => r.id).join() === `shim:${PLAIN}`, regs.map((r) => r.id));
     const b = await settle(() => badges(p1), (x) => x.length === 1);
     check('on the page already open, the vault shims stop and are not injected (no world into an open document)', b.join() === 'plain:plain', b);
-    const popup = await popupOf(ctx, extId);
-    const note = (await popup.textContent('body')) ?? '';
-    await popup.close();
-    check('the popup says a vault shim\'s changes apply on reload', note.includes('Changes apply when you reload the page.'));
   }
 
   const p2 = await ctx.newPage();
@@ -261,7 +257,13 @@ async function main(): Promise<void> {
     const off = await settle(() => badges(p2), (x) => !x.includes('A:A'));
     check('disabling tears it down on the open page', !off.includes('A:A'), off);
     check('and unregisters its world', !(await vstate()).scripts.includes(`shimv:${A}`));
-    await ask({ type: 'shims.setEnabled', id: A, enabled: true });
+    // Enabled again from the popup over the page, which says it starts with the next load.
+    const popup = await popupOver(ctx, extId, p2);
+    await popup.click(`${rowOf('Vault A')} [role=switch]`);
+    await popup.waitForSelector('[role=status]:has-text("Reload to apply")');
+    const hint = (await popup.textContent('[role=status]:has-text("Reload to apply")')) ?? '';
+    check('the popup says a vault shim starts with the next page load, and offers the reload', hint.includes('Shims that keep secrets start with the next page load.') && hint.includes('Reload 127.0.0.1'), hint);
+    await popup.close();
     await sleep(1500);
     const still = await badges(p2);
     check('enabling does not inject it into the open page', !still.includes('A:A'), still);
@@ -288,6 +290,10 @@ async function main(): Promise<void> {
     await p3.goto(`${origin}/settings-fixture`);
     const b = await settle(() => badges(p3), (x) => x.length === 9);
     check('a page runs the 8 admitted vault shims and the default-world one, not the 9th', b.length === 9 && !b.includes('I:I'), b);
+    const popup = await popupOver(ctx, extId, p3);
+    const row = (await popup.textContent(rowOf('Vault I'))) ?? '';
+    check('the popup over the page says why the 9th isn\'t running', (await popup.getAttribute(rowOf('Vault I'), 'data-status')) === 'blocked' && row.includes('too many shims that keep secrets'), row);
+    await popup.close();
     await p3.close();
     await hosts('setVaultTestWorlds', [A, B]);
     for (const tag of extra) await ask({ type: 'shims.uninstall', id: await idOf(`Vault ${tag}`) });

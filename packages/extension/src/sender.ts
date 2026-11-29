@@ -1,9 +1,13 @@
 // Who sent a message to the worker, from the sender Chrome attaches, never
 // from the message body. Two kinds of sender exist: the extension's own
-// pages (the popup, the install page), which may change what is installed,
+// pages (the popup, the settings page), which may change what is installed,
 // and the page runtime on a site, which may only ask about and store for
 // the shims that run on that very site. A message is answered only on the
 // kind of sender its type expects. Pure, so a harness pins it.
+//
+// Adding a shim happens on the settings page (settings.html#add), which is
+// also a vault page: the file it reads is checked in the sandboxed
+// prepare.html, and its contents are only ever shown as text.
 
 export type SenderContext =
   /** One of the extension's own pages; `path` is its file (popup.html, settings.html, …). */
@@ -47,16 +51,16 @@ export function senderContext(sender: SenderLike | undefined, extensionId: strin
 
 /** Message types the extension's own pages may send. */
 export const PAGE_MESSAGES: ReadonlySet<string> = new Set([
-  'mode', 'shims.list', 'shims.setEnabled', 'shims.uninstall', 'shims.export', 'shims.versions', 'shims.restore', 'install.commit',
-  'bridge.status', 'bridge.setEnabled', 'attach.pending', 'attach.answer', 'settings.fields', 'settings.set', 'settings.clear',
+  'mode', 'shims.list', 'shims.setEnabled', 'shims.reorder', 'shims.uninstall', 'shims.remove', 'shims.undoRemove', 'shims.export', 'shims.versions', 'shims.restore', 'install.commit',
+  'bridge.status', 'bridge.setEnabled', 'bridge.forget', 'sessions.list', 'sessions.stop', 'attach.pending', 'attach.answer', 'settings.fields', 'settings.set', 'settings.clear',
 ]);
 /**
  * Messages that touch the vault, its secrets or the grants: answered only to
  * the extension's own settings page and popup, never to
- * a site, a session, the bridge, the install page or the sandbox. (The one
- * approval outside them: install.commit may approve the placed secrets of
- * the shim it installs, which the install review listed, each only with
- * its site access granted in the same click.)
+ * a site, a session, the bridge, the attach card or the sandbox. Adding a
+ * shim happens on the settings page too, where install.commit may approve the
+ * placed secrets of the shim it installs, which its review listed, each only
+ * with its site access granted in the same click.
  */
 export const VAULT_MESSAGES: ReadonlySet<string> = new Set([
   'vault.status', 'vault.setup', 'vault.unlock', 'vault.lock', 'vault.reset', 'vault.changePassphrase', 'vault.rotateKey', 'vault.setLockAfter',

@@ -18,7 +18,9 @@
     "webNavigation",
     "debugger",
     "nativeMessaging",
-    "alarms"
+    "alarms",
+    "activeTab",
+    "favicon"
   ],
   "optional_host_permissions": [
     "<all_urls>"

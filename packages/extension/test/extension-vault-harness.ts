@@ -4,8 +4,8 @@
 // installs; the settings page sets up the vault, approves a grant and
 // seals a value; the shim's handler reads presence only and its api.fetch
 // reaches an HTTPS service with the value placed exactly as declared, the
-// echo redacted; lock (the popup) refuses, a wrong passphrase changes
-// nothing, unlock (the popup) brings it back; a session on the tab refuses
+// echo redacted; lock (the settings page) refuses, a wrong passphrase changes
+// nothing, unlock (the popup over the site) brings it back; a session on the tab refuses
 // every secret while it holds the tab and for the document it touched,
 // until a fresh load; a session holding the vault shim's rule keeps it held
 // across the worker dropping its ports (idling) and the runtime
@@ -25,7 +25,7 @@ import { execFileSync } from 'child_process';
 import type { AddressInfo } from 'net';
 import type { BrowserContext, Page, Worker } from 'playwright';
 import type { PreviewRule } from '@shimbrowser/core/page-host';
-import { workDir, extensionCopy, fixtureServer, shimWriter, css, launch, workerOf, installer, configureExtension, popupOf, settle, sleep } from './smoke-helpers';
+import { workDir, extensionCopy, fixtureServer, shimWriter, css, launch, workerOf, installer, configureExtension, settingsOf, popupOver, rowOf, settle, sleep } from './smoke-helpers';
 import { proxyHost } from './host-proxy';
 
 let failures = 0;
@@ -122,12 +122,12 @@ async function main(): Promise<void> {
   await hosts('setVaultForTests', false);
   {
     const { install } = installer(ctx, extId);
-    const { page, heading } = await install(shimFile);
-    check('with the vault off, a shim declaring secrets is refused at install', !heading.startsWith('Ready to install'), heading);
+    const { page, state, heading } = await install(shimFile);
+    check('with the vault off, a shim declaring secrets is refused at install', state !== 'review', heading);
     await page.close();
-    const popup = await popupOf(ctx, extId);
-    check('and the popup shows no vault', await popup.locator('#vault').isHidden());
-    await popup.close();
+    const settingsOff = await settingsOf(ctx, extId);
+    check('and the settings page offers no vault', (await settingsOff.$('[data-section="vault"]')) === null);
+    await settingsOff.close();
   }
 
   await hosts('setVaultForTests', true);
@@ -139,8 +139,8 @@ async function main(): Promise<void> {
 
   console.log('trusted pages only:');
   {
-    const fromInstall = await ask<{ ok: boolean; error?: string }>({ type: 'vault.status' }, 'install.html');
-    check('the install page is refused a vault message', fromInstall.ok === false, fromInstall);
+    const fromCard = await ask<{ ok: boolean; error?: string }>({ type: 'vault.status' }, 'attach.html');
+    check('the agent request window is refused a vault message', fromCard.ok === false, fromCard);
     const malformed = await ask<{ ok: boolean; error?: string }>({ type: 'vault.unlock', passphrase: PASS, extra: 1 });
     check('a vault message with an extra field is refused', malformed.ok === false && (malformed.error ?? '').includes('exactly'), malformed);
     const site = await ctx.newPage();
@@ -155,37 +155,61 @@ async function main(): Promise<void> {
   }
 
   console.log('setup, approve, enter (the settings page):');
+  const shimUrl = `chrome-extension://${extId}/settings.html#shim/${encodeURIComponent(ID)}`;
   const settings = await ctx.newPage();
-  await settings.goto(`chrome-extension://${extId}/settings.html?shim=${encodeURIComponent(ID)}`);
-  await settings.waitForSelector('#vault .vault-form');
-  check('the page offers setup first', (await settings.locator('#vault').textContent() ?? '').includes('passphrase only you know'));
-  check('a secret field says the vault is locked/none: no value input yet', (await settings.locator('.trusted').first().textContent() ?? '').includes('Unlock the vault'));
-  const inputs = settings.locator('#vault input[type=password]');
-  await inputs.nth(0).fill('password1234');
-  await inputs.nth(1).fill('password1234');
-  await settings.click('#vault button.primary');
-  await settings.waitForSelector('#vault .status.error');
-  check('a common password is refused', (await settings.locator('#vault .status.error').textContent() ?? '').includes('common'));
-  await inputs.nth(0).fill(PASS);
-  await inputs.nth(1).fill(PASS);
-  await settings.click('#vault button.primary');
-  await settings.waitForFunction(() => (document.querySelector('#vault')?.textContent ?? '').includes('Unlocked until'));
-  check('setup leaves the vault unlocked', true);
+  await settings.goto(shimUrl);
+  await settings.waitForSelector('#secret-apiKey');
+  check('a secret with no value offers Set up, with no value input before there is a vault', (await settings.$('#secret-apiKey button:has-text("Set up")')) !== null && (await settings.$('#secret-apiKey-value')) === null);
+  await settings.click('#secret-apiKey button:has-text("Set up")');
+  await settings.waitForSelector('#vault-none');
+  check('Set up leads to setting the vault up first', ((await settings.textContent('#vault-none')) ?? '').includes('passphrase you choose'));
+  await settings.click('#vault-setup-start');
+  await settings.fill('#vault-new-pass', 'password1234');
+  await settings.fill('#vault-new-pass-again', 'password1234');
+  await settings.click('#vault-create');
+  await settings.waitForSelector('[role=alert]');
+  check('a common password is refused', ((await settings.textContent('[role=alert]')) ?? '').includes('common'));
+  await settings.fill('#vault-new-pass', PASS);
+  await settings.fill('#vault-new-pass-again', PASS);
+  await settings.click('#vault-create');
+  await settings.waitForSelector('#vault-lock');
+  check('setup leaves the vault unlocked', ((await settings.textContent('main')) ?? '').includes('Unlocked until'));
   const status1 = (await ask<{ vault: { state: string; expiresAt: number } }>({ type: 'vault.status' })).vault;
   check('expiring at most 12 hours on', status1.state === 'unlocked' && status1.expiresAt - Date.now() <= 12 * 3600_000 + 5000, status1);
-  const trusted = settings.locator('.trusted').first();
+  await settings.goto(shimUrl);
+  await settings.reload();
+  await settings.waitForSelector('#secret-apiKey');
+  const apiHost = new URL(ORIGIN).host;
   check('Shim for Chrome says where the value goes, apart from the shim\'s own words',
-    (await trusted.textContent() ?? '').includes(`sends this value to ${ORIGIN} in the Authorization header`), await trusted.textContent());
-  const mapsBox = settings.locator('.trusted').nth(1);
-  check('the query placement names the logging risk', (await mapsBox.textContent() ?? '').includes('logs'));
-  await trusted.locator('input[type=password]').fill(SECRET);
-  await trusted.locator('button', { hasText: 'save' }).click();
+    ((await settings.textContent('#secret-apiKey')) ?? '').includes(`Added to requests to ${apiHost}, in the Authorization header as “Bearer …”`), await settings.textContent('#secret-apiKey'));
+  check('the shim\'s own help is shown as its words', ((await settings.textContent('#secret-apiKey')) ?? '').includes('From your account page.'));
+  check('the query placement names the logging risk', ((await settings.textContent('#secret-mapsKey')) ?? '').includes('logs'));
+  // Adding approves no key: it's approved where it's entered.
+  check('the install approved nothing, and there is no value yet', (await settings.$('#secret-apiKey button:has-text("Set up")')) !== null
+    && (await ask<{ grants: Array<{ key: string; state: string; isSet: boolean }> }>({ type: 'grants.list', id: ID }, 'settings.html')).grants.every((g) => g.state === 'none'));
+  // Settings pasted from the Shim browser's export: the key is listed, its value never shown, and saved once ticked.
+  await settings.click('#paste-open');
+  await settings.fill('#paste-text', `# Shim settings: x\napiKey="${SECRET}"\nSHIM_CONNECTION_SHARED_URL="https://x.supabase.co"`);
+  await settings.click('#paste-review');
+  await settings.waitForSelector('#paste-import');
+  const pasted = (await settings.textContent('#paste-settings')) ?? '';
+  check('a pasted key is listed without its value, and a connection is named as not working here', pasted.includes('Service key') && !pasted.includes(SECRET) && pasted.includes('Database connections'), pasted);
+  await settings.click('#paste-settings button:has-text("Back")');
+  await settings.click('#paste-settings button:has-text("Cancel")');
+  await settings.waitForSelector('#paste-settings', { state: 'detached' });
+  await settings.click('#secret-apiKey button:has-text("Set up")');
+  await settings.fill('#secret-apiKey-value', SECRET);
+  await settings.click('#secret-apiKey button:has-text("Save")');
+  await settings.waitForSelector('#secret-apiKey :text("Saved · not approved")');
+  check('Save stores the key unapproved, offering Approve and Clear', (await settings.$('#secret-apiKey button:has-text("Approve")')) !== null && (await settings.$('#secret-apiKey button:has-text("Clear")')) !== null);
+  await settings.click('#secret-apiKey button:has-text("Approve")');
   type Grants = { grants: Array<{ key: string; state: string; isSet: boolean }> };
   const grantOf = async (): Promise<{ state: string; isSet: boolean } | undefined> => (await ask<Grants>({ type: 'grants.list', id: ID }, 'settings.html')).grants.find((g) => g.key === 'apiKey');
   check('the value is saved', (await settle(grantOf, (g) => g?.isSet === true))?.isSet === true);
-  await settings.waitForFunction(() => (document.querySelector('.trusted')?.textContent ?? '').includes('Clear'));
-  await settings.locator('.trusted').first().locator('button', { hasText: 'approve' }).click();
-  check('the grant is approved', (await settle(grantOf, (g) => g?.state === 'granted'))?.state === 'granted');
+  check('and Approve approves sending it', (await settle(grantOf, (g) => g?.state === 'granted'))?.state === 'granted');
+  await settings.waitForSelector('#secret-apiKey :text("Saved · approved")');
+  check('the page says so, and offers Replace, Revoke and Clear', (await settings.$('#secret-apiKey button:has-text("Revoke")')) !== null && (await settings.$('#secret-apiKey button:has-text("Replace")')) !== null && (await settings.$('#secret-apiKey button:has-text("Clear")')) !== null);
+  check('the value never comes back to the page', !(await settings.content()).includes(SECRET));
   const stored = await worker.evaluate(() => new Promise<string>((resolve) => {
     const open = indexedDB.open('shim-for-chrome-vault');
     open.onsuccess = () => {
@@ -221,27 +245,42 @@ async function main(): Promise<void> {
     check('nothing in the page holds the value', !(await page.content()).includes(SECRET));
   }
 
-  console.log('lock and unlock (the popup):');
+  console.log('lock (the settings page) and unlock (the popup):');
   {
-    const popup = await popupOf(ctx, extId);
-    await popup.waitForSelector('#vault:not([hidden])');
-    check('the popup shows the vault unlocked', (await popup.locator('#vault').textContent() ?? '').includes('Unlocked until'));
-    await popup.locator('#vault button', { hasText: 'lock' }).click();
-    await popup.waitForSelector('#vault input[type=password]');
-    check('locking shows the unlock form, listing what unlocking enables',
-      (await popup.locator('#vault').textContent() ?? '').includes('Vault service: Service key'), await popup.locator('#vault').textContent());
+    const vaultPage = await settingsOf(ctx, extId, 'vault');
+    await vaultPage.waitForSelector('#vault-lock');
+    check('the settings page shows the vault unlocked', ((await vaultPage.textContent('main')) ?? '').includes('Unlocked until'));
+    await vaultPage.click('#vault-lock');
+    await vaultPage.waitForSelector('#vault-unlock-pass');
+    const lockedText = (await vaultPage.textContent('main')) ?? '';
+    check('locking shows the unlock form, listing what unlocking enables', lockedText.includes('Service key') && lockedText.includes('Vault service'), lockedText);
+    await vaultPage.close();
     const r = await go(page);
     check('locked: the request is refused, nothing sent', r.ok === false && (r.error ?? '').includes('locked'), r);
     const seenBefore = api.seen.length;
-    await popup.fill('#vault input[type=password]', 'wrong-passphrase-entirely');
-    await popup.locator('#vault button', { hasText: 'unlock' }).click();
-    await popup.waitForSelector('#vault .status.error');
-    check('a wrong passphrase is refused', (await popup.locator('#vault .status.error').textContent() ?? '').includes('does not unlock'));
+    const popup = await popupOver(ctx, extId, page);
+    await popup.waitForSelector('#popup-unlock-pass');
+    check('the popup over the site says the shim waits for the vault', (await popup.getAttribute(rowOf('Vault service'), 'data-status')) === 'vault');
+    const keyPage = await ctx.newPage();
+    await keyPage.goto(shimUrl);
+    await keyPage.waitForSelector('#secret-mapsKey-unlock-pass');
+    const inline = (await keyPage.textContent('#secret-mapsKey')) ?? '';
+    check('unlocking beside a key names every approved key it sends again', inline.includes('Unlocking also sends') && inline.includes('Vault service') && inline.includes(new URL(ORIGIN).host), inline);
+    await keyPage.close();
+    const unlocking = (await popup.textContent('#popup-unlock-grants')) ?? '';
+    check('unlocking names each approved key by shim and the host it goes to', unlocking.includes('Vault service') && unlocking.includes(new URL(ORIGIN).host), unlocking);
+    await popup.fill('#popup-unlock-pass', 'wrong-passphrase-entirely');
+    await popup.click('#popup-unlock');
+    await popup.waitForSelector('[role=alert]');
+    check('a wrong passphrase is refused', ((await popup.textContent('[role=alert]')) ?? '').includes('does not unlock'), await popup.textContent('[role=alert]'));
     check('and changes nothing', (await ask<{ vault: { state: string } }>({ type: 'vault.status' })).vault.state === 'locked' && api.seen.length === seenBefore);
-    await popup.fill('#vault input[type=password]', PASS);
-    await popup.locator('#vault button', { hasText: 'unlock' }).click();
-    await popup.waitForFunction(() => (document.querySelector('#vault')?.textContent ?? '').includes('Unlocked until'));
-    check('the right one unlocks', true);
+    // The ask above opened and closed a tab of its own: the site is the active tab again, as under a real popup.
+    await page.bringToFront();
+    await popup.fill('#popup-unlock-pass', PASS);
+    await popup.click('#popup-unlock');
+    await popup.waitForSelector('#popup-unlock-pass', { state: 'detached' });
+    check('the right one unlocks', (await ask<{ vault: { state: string } }>({ type: 'vault.status' })).vault.state === 'unlocked');
+    check('and the shim no longer waits', (await popup.getAttribute(rowOf('Vault service'), 'data-status')) === 'running');
     await popup.close();
     check('and the shim sends again', (await go(page)).ok === true);
   }
@@ -312,7 +351,7 @@ async function main(): Promise<void> {
   {
     const before = (await hosts<{ generations: Record<string, number> }>('vaultState')).generations[ID] ?? 0;
     await settings.reload();
-    await settings.locator('.trusted').first().locator('button', { hasText: 'revoke' }).click();
+    await settings.click('#secret-apiKey button:has-text("Revoke")');
     await settle(grantOf, (g) => g?.state === 'none');
     const after = (await hosts<{ generations: Record<string, number> }>('vaultState')).generations[ID] ?? 0;
     check('a grant change gives the shim a new generation', after === before + 1, { before, after });
@@ -322,7 +361,7 @@ async function main(): Promise<void> {
     await page.locator('.vx').waitFor();
     const r = await go(page);
     check('after a reload, the unapproved secret is refused', r.ok === false && (r.error ?? '').includes('approve'), r);
-    await settings.locator('.trusted').first().locator('button', { hasText: 'approve' }).click();
+    await settings.click('#secret-apiKey button:has-text("Approve")');
     await settle(grantOf, (g) => g?.state === 'granted');
     await page.reload();
     await page.locator('.vx').waitFor();

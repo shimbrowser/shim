@@ -265,6 +265,11 @@
       "types": "./dist/session-urls.d.ts",
       "default": "./dist/session-urls.js"
     },
+    "./settings-env": {
+      "shim-source": "./src/settings-env.ts",
+      "types": "./dist/settings-env.d.ts",
+      "default": "./dist/settings-env.js"
+    },
     "./settings-schema": {
       "shim-source": "./src/settings-schema.ts",
       "types": "./dist/settings-schema.d.ts",

@@ -67,6 +67,8 @@ export interface ConsentGate {
   remembered(): string[];
   /** Seeds remembered scopes (the worker's mirror, at boot). */
   remember(scopes: readonly string[]): void;
+  /** Forgets one remembered scope (the next request there asks). False when it wasn't remembered. */
+  forget(scope: string): boolean;
   /** Cancels every pending request and forgets every remembered scope. */
   reset(): void;
   onChange(cb: (pending: PendingConsent[]) => void): () => void;
@@ -171,6 +173,11 @@ export function createConsentGate(opts: ConsentGateOptions = {}): ConsentGate {
     remembered: () => [...remembered],
     remember(scopes) {
       for (const s of scopes) remembered.add(s);
+    },
+    forget(scope) {
+      if (!remembered.delete(scope)) return false;
+      changed();
+      return true;
     },
     reset() {
       remembered.clear();

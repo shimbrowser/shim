@@ -17,7 +17,7 @@ import {
   createVault, unwrapDataKey, sealSecret, openSecret, parseVaultRecord, parseSealed, passphraseProblem, suggestPassphrase, rewrapVault,
   additionalData, fromB64, toB64, KDF_MIN_ITERATIONS, type VaultRecord,
 } from '../src/vault-crypto';
-import { VaultKeeper, VAULT_ERRORS, UNLOCK_MAX_MS, LOCK_AFTER_CHOICES, type VaultKeeperDeps, type SecretRow } from '../src/vault-keeper';
+import { VaultKeeper, VAULT_ERRORS, UNLOCK_MAX_MS, LOCK_AFTER_CHOICES, LOCK_ON_QUIT, type VaultKeeperDeps, type SecretRow } from '../src/vault-keeper';
 import { openVaultStore, type VaultStore } from '../src/vault-store';
 import { openShimStore, STORE_SCHEMA_VERSION } from '../src/store';
 
@@ -230,6 +230,23 @@ async function main(): Promise<void> {
     const g = k.generation();
     w.clock.now += UNLOCK_MAX_MS;
     check('isCurrent is false past the deadline, synchronously', !k.isCurrent(g));
+
+    // "Only when Chrome quits": no idle window and no 12-hour limit.
+    check('the until-quit choice is offered', LOCK_AFTER_CHOICES.includes(LOCK_ON_QUIT));
+    check('and taken', (await k.setLockAfter(LOCK_ON_QUIT)).ok);
+    await k.unlock(PASS);
+    const quitSt = await k.status();
+    check('unlocked with no time it ends at', quitSt.state === 'unlocked' && quitSt.expiresAt === null && quitSt.lockAfterMs === LOCK_ON_QUIT, quitSt);
+    check('and no alarm set for it', !Number.isFinite(w.scheduled.at(-1) ?? 0));
+    w.clock.now += 3 * UNLOCK_MAX_MS;
+    check('still unlocked days later, and a secret still opens', (await k.status()).state === 'unlocked' && (await k.reveal('s', 'k', PLACE)).ok);
+    const kWake = new VaultKeeper((await world({ db: w.db, session: w.session, clock: w.clock, lockAfter: w.lockAfter })).deps);
+    check('a woken worker finds it unlocked too', (await kWake.status()).state === 'unlocked');
+    await k.lock();
+    check('locking by hand still locks it', (await k.status()).state === 'locked');
+    await k.unlock(PASS);
+    w.clock.now += UNLOCK_MAX_MS + 1000;
+    check('going back to a timed choice holds the 12 hours from unlocking', (await k.setLockAfter(UNLOCK_MAX_MS)).ok && (await k.status()).state === 'locked');
   }
 
   console.log('lock wins at every await');

@@ -19,7 +19,7 @@ import fs from 'fs';
 import path from 'path';
 import type { BrowserContext, Page } from 'playwright';
 import type { PreviewRule } from '@shimbrowser/core/page-host';
-import { workDir, extensionCopy, fixtureServer, shimWriter, css, launch, workerOf, installer, configureExtension, popupOf, settle, sleep, FIXTURE_ALIAS } from './smoke-helpers';
+import { workDir, extensionCopy, fixtureServer, shimWriter, css, launch, workerOf, installer, configureExtension, settingsOf, settle, sleep, FIXTURE_ALIAS } from './smoke-helpers';
 import { proxyHost } from './host-proxy';
 
 let failures = 0;
@@ -115,12 +115,12 @@ async function main(): Promise<void> {
     rule: { id: 'badge', anchor: { primary: { kind: 'css', value: '#note-target' } }, mutations: [{ kind: 'script', handler: 'preview' }], handlers: { preview: PREVIEW } },
   });
   const setEnabled = async (enabled: boolean): Promise<void> => {
-    const popup = await popupOf(ctx, extId);
+    const popup = await settingsOf(ctx, extId);
     await popup.evaluate(([id, on]) => chrome.runtime.sendMessage({ type: 'shims.setEnabled', id, enabled: on }), [SHIM_ID, enabled] as const);
     await popup.close();
   };
   const exported = async (): Promise<{ spec: { version?: number; bundleHash?: string; rules: { id: string; anchor: { witness?: unknown } }[] } }> => {
-    const popup = await popupOf(ctx, extId);
+    const popup = await settingsOf(ctx, extId);
     const answer = await popup.evaluate((id) => chrome.runtime.sendMessage({ type: 'shims.export', id }), SHIM_ID) as { file?: string };
     await popup.close();
     if (!answer.file) throw new Error('no export');
@@ -153,7 +153,7 @@ async function main(): Promise<void> {
     const { installAll } = installer(ctx, extId);
     await installAll(fixture);
     {
-      const popup = await popupOf(ctx, extId);
+      const popup = await settingsOf(ctx, extId);
       const list = await popup.evaluate(() => chrome.runtime.sendMessage({ type: 'shims.list' })) as { shims: { id: string; name: string }[] };
       await popup.close();
       SHIM_ID = list.shims.find((s) => s.name === SHIM_NAME)?.id ?? '';
@@ -435,7 +435,7 @@ async function main(): Promise<void> {
       check('a preview\'s api.fetch reaches a site through the worker, without its cookie',
         first?.status === 200 && typeof first.data === 'object' && first.data.answer === 42 && first.data.sawCookie === false, first);
       check('and refuses the loopback host', first?.blocked === true, first);
-      const popup = await popupOf(ctx, extId);
+      const popup = await settingsOf(ctx, extId);
       const set = await popup.evaluate((sid) => chrome.runtime.sendMessage({ type: 'settings.set', id: sid, key: 'units', value: 'imperial' }), SHIM_ID) as { ok?: boolean };
       await popup.close();
       check('a value set for the installed shim is accepted', set.ok === true, set);

@@ -1,6 +1,6 @@
 // The built extension (packages/extension/dist) in a real Chromium, through
 // the real worker and content-script path: install a .shim through the
-// install page, the registration, the declarative rules and the spec
+// settings page's Add a shim, the registration, the declarative rules and the spec
 // stylesheet on the conformance fixture (apply and strict-CSP pages),
 // cross-shim priority, live changes on open pages (install, disable, enable,
 // remove without a reload), site access withheld and granted back from
@@ -27,6 +27,7 @@ import { pagePathKey } from '@shimbrowser/core/deploy-id';
 import { STORE_DB_NAME } from '../src/store';
 import {
   workDir, extensionCopy, fixtureServer, shimWriter, css, launch, workerOf, installer, configureExtension, setExtensionEnabled, settle, sleep,
+  readReview, askFrom, settingsOf, listedNames, rowOf, toggleShim, popupOver,
 } from './smoke-helpers';
 
 let failures = 0;
@@ -78,7 +79,15 @@ async function main(): Promise<void> {
   let { worker } = await workerOf(ctx);
   const { extId } = await workerOf(ctx);
   const registered = () => worker.evaluate(() => chrome.scripting.getRegisteredContentScripts());
-  const { install, installAll } = installer(ctx, extId);
+  const { install, installAll, commit } = installer(ctx, extId);
+  // What a deletion does is asserted after the immediate uninstall (the
+  // pages' Remove is undoable, and final only once its window passes).
+  const uninstall = async (name?: string): Promise<void> => {
+    const p = await settingsOf(ctx, extId);
+    const { shims } = await askFrom<{ shims: { id: string; name: string }[] }>(p, { type: 'shims.list' });
+    for (const shim of shims) if (name === undefined || shim.name === name) await askFrom(p, { type: 'shims.uninstall', id: shim.id });
+    await p.close();
+  };
 
   const fixture = await ctx.newPage();
   const styles = (): Promise<Styles> => fixture.evaluate(() => {
@@ -100,31 +109,39 @@ async function main(): Promise<void> {
 
   console.log('install through the page:');
   {
-    const { page, heading } = await install(tidy);
-    check('the review is ready', heading.startsWith('Ready to install'), heading);
-    const facts = await page.$$eval('#review dl dd', (dd) => dd.map((d) => d.textContent));
-    check('and names the shim, its site and its rules', facts[0] === 'Tidy fixture' && facts[1] === '127.0.0.1' && (facts[2] ?? '').startsWith('3 (hide, restyle, inject-html)'), facts);
-    await page.click('#review button.primary');
-    await page.waitForSelector('#result:not([hidden]) h2', { timeout: 15000 });
-    check('installed', (await page.textContent('#result h2')) === 'Tidy fixture is installed');
-    await page.close();
+    const review = await install(tidy);
+    check('the review is ready', review.state === 'review', review.heading);
+    check('and names the shim and its site', review.name === 'Tidy fixture' && review.facts[0] === 'Runs on 127.0.0.1', review.facts);
+    check('a shim without handlers says it runs no code', !review.facts.includes('Runs code on the page'), review.facts);
+    check('nor that it comes with saved data', !review.facts.includes('Comes with saved data'), review.facts);
+    const done = await commit(review.page);
+    check('installed', done === 'Tidy fixture is added', done);
+    await review.page.close();
     const regs = await registered();
     check('one content script, for the shim\'s host, engine then runtime at document_start',
       regs.length === 1 && (regs[0]?.id ?? '').startsWith('shim:') && JSON.stringify(regs[0]?.matches) === '["*://127.0.0.1/*"]'
         && JSON.stringify(regs[0]?.js) === '["shim-core.page.js","content.js"]' && regs[0]?.runAt === 'document_start', regs);
   }
 
-  console.log('the install page with its own script delayed past the sandbox:');
+  console.log('a file exported with its data says so before it is added:');
   {
-    // The sandboxed check frame can finish before install.js runs and its
+    const withData = path.join(work, 'with-data.shim');
+    fs.writeFileSync(withData, JSON.stringify({ format: 'shim/1', name: 'Data fixture', spec: { id: 'data', version: 1, match: { hosts: ['127.0.0.1'] }, rules: [] }, handlers: {}, userData: [{ origin: 'http://127.0.0.1', key: 'k', value: 1 }, { origin: 'http://127.0.0.1', key: 'j', value: 2 }] }));
+    const review = await install(withData);
+    check('the review names the saved data it brings', review.state === 'review' && review.facts.includes('Comes with saved data'), review.facts);
+    await review.page.close();
+  }
+
+  console.log('Add a shim with the settings page\'s own script delayed past the sandbox:');
+  {
+    // The sandboxed check frame can finish before settings.js runs and its
     // one unsolicited readiness message be lost; the page then asks.
     const page = await ctx.newPage();
-    await page.route('**/install.js', async (route) => { await sleep(1500); await route.continue(); });
-    await page.goto(`chrome-extension://${extId}/install.html`);
-    await page.setInputFiles('#file', second);
-    await page.waitForSelector('#review:not([hidden]) h2', { timeout: 15000 });
-    const heading = (await page.textContent('#review h2')) ?? '';
-    check('the review still arrives (readiness asked for, not waited on)', heading.startsWith('Ready to install'), heading);
+    await page.route('**/settings.js', async (route) => { await sleep(1500); await route.continue(); });
+    await page.goto(`chrome-extension://${extId}/settings.html#add`);
+    await page.setInputFiles('#add-file', second);
+    const review = await readReview(page);
+    check('the review still arrives (readiness asked for, not waited on)', review.state === 'review', review.heading);
     await page.close();
   }
 
@@ -166,15 +183,15 @@ async function main(): Promise<void> {
     check('cross-shim priority: the earlier install wins the lead colour', s1.lead === 'rgb(255, 0, 0)', s1);
     check('three registrations', (await registered()).length === 3);
 
-    const popup = await ctx.newPage();
-    await popup.goto(`chrome-extension://${extId}/popup.html`);
-    await popup.waitForSelector('#list .card .name');
-    const names = await popup.$$eval('#list .card .name', (n) => n.map((x) => x.textContent));
-    check('the popup lists the shims in install order', names.join('|') === 'Tidy fixture|Strict fixture|Second fixture', names);
-    check('and names declarative mode', ((await popup.textContent('#mode')) ?? '').startsWith('Declarative mode'));
+    const list = await settingsOf(ctx, extId);
+    await list.waitForSelector('[data-shim]');
+    const names = await listedNames(list);
+    check('All shims lists the shims in install order', names.join('|') === 'Tidy fixture|Strict fixture|Second fixture', names);
+    const scripts = await settingsOf(ctx, extId, 'scripts');
+    check('and the settings page names declarative mode', (await scripts.$('#scripts-off')) !== null);
+    await scripts.close();
 
-    const toggle = (index: number) => popup.click(`#list .card:nth-child(${index + 1}) input[type=checkbox]`);
-    await toggle(0);
+    await toggleShim(list, 'Tidy fixture', false);
     const s2 = await settled((s) => s.ad !== 'none' && s.lead === 'rgb(0, 0, 255)');
     check('disabling tears the shim down on the open page: hide gone', s2.ad !== 'none', s2);
     check('its stylesheet gone', s2.grid !== 'rgb(0, 128, 0)', s2);
@@ -182,27 +199,77 @@ async function main(): Promise<void> {
     check('and the other shim\'s restyle now shows', s2.lead === 'rgb(0, 0, 255)', s2);
     check('the registration is gone too', (await registered()).length === 2);
 
-    await popup.waitForSelector('#list .card:nth-child(1) input[type=checkbox]:not(:checked)');
-    await toggle(0);
+    await toggleShim(list, 'Tidy fixture', true);
     const s3 = await settled((s) => s.ad === 'none' && s.lead === 'rgb(255, 0, 0)');
     check('re-enabling starts it again on the open page', s3.ad === 'none' && s3.injected === 1 && s3.grid === 'rgb(0, 128, 0)', s3);
     check('with its priority over the later shim intact', s3.lead === 'rgb(255, 0, 0)', s3);
     check('registered again', (await registered()).length === 3);
 
-    const remove = async (index: number) => {
-      const selector = `#list .card:nth-child(${index + 1}) button.danger`;
-      await popup.click(selector);
-      check('remove asks once', (await popup.textContent(selector)) === 'Really remove?');
-      await popup.click(selector);
-    };
-    await remove(2);
-    await popup.waitForFunction(() => document.querySelectorAll('#list .card').length === 2);
+    // The popup over the page: Remove is immediate, with Undo.
+    let popup = await popupOver(ctx, extId, fixture);
+    check('the popup opens on the fixture\'s site', (await popup.textContent('#site-host')) === '127.0.0.1');
+    check('and lists the shims that run there', (await listedNames(popup)).join('|') === 'Tidy fixture|Strict fixture|Second fixture', await listedNames(popup));
+    await popup.click('[aria-label="More for Second fixture"]');
+    await popup.click('[role=menuitem]:has-text("Remove")');
+    await popup.waitForSelector('[data-undo]');
+    check('Remove takes the shim off the list at once', !(await listedNames(popup)).includes('Second fixture'));
+    const sGone = await settled((s) => s.html !== 'none');
+    check('and off the open page', sGone.html !== 'none' && sGone.ad === 'none', sGone);
+    // Undo outlives the popup: one opened again still offers it, for each removal.
+    await popup.click('[aria-label="More for Strict fixture"]');
+    await popup.click('[role=menuitem]:has-text("Remove")');
+    await popup.close();
+    popup = await popupOver(ctx, extId, fixture);
+    await popup.waitForSelector('[data-undo]');
+    const undoNames = await popup.$$eval('[role=status]', (els) => els.map((e) => e.textContent ?? '').filter((t) => t.startsWith('Removed')));
+    check('a reopened popup offers Undo for both removals', undoNames.length === 2 && undoNames.some((t) => t.includes('Second fixture')) && undoNames.some((t) => t.includes('Strict fixture')), undoNames);
+    await popup.click('[role=status]:has-text("Strict fixture") [data-undo]');
+    await popup.waitForSelector(rowOf('Strict fixture'));
+    await popup.click('[role=status]:has-text("Second fixture") [data-undo]');
+    await popup.waitForSelector(`${rowOf('Second fixture')} [role=switch][aria-checked="true"]`);
+    const sBack = await settled((s) => s.html === 'none');
+    check('Undo brings it back, enabled as it was, on the open page too', sBack.html === 'none', sBack);
+    check('and registered', (await registered()).length === 3);
+
+    // Reorder: Second fixture to the top, so its blue lead wins over Tidy's red.
+    await popup.click('[aria-label="More for Tidy fixture"]');
+    await popup.click('[role=menuitem]:has-text("Reorder")');
+    await popup.waitForSelector('#popup-reorder');
+    await popup.click('[aria-label="Move Second fixture up"]');
+    await popup.click('[aria-label="Move Second fixture up"]');
+    await popup.click('#popup-reorder-done');
+    await popup.waitForSelector('#popup-reorder', { state: 'detached' });
+    await popup.waitForSelector(rowOf('Second fixture'));
+    check('Done saves the new order, top first', (await listedNames(popup)).join('|') === 'Second fixture|Tidy fixture|Strict fixture', await listedNames(popup));
+    const sMoved = await settled((s) => s.lead === 'rgb(0, 0, 255)');
+    check('and the open page takes it: the top shim wins the conflict', sMoved.lead === 'rgb(0, 0, 255)', sMoved);
+    await popup.close();
+
+    // Remove again and let Undo pass: the worker's own finishing pass deletes it.
+    const popupAgain = await popupOver(ctx, extId, fixture);
+    await popupAgain.click('[aria-label="More for Second fixture"]');
+    await popupAgain.click('[role=menuitem]:has-text("Remove")');
+    await popupAgain.waitForSelector('[data-undo]');
+    await popupAgain.close();
     const s4 = await settled((s) => s.html !== 'none');
     check('removing tears the shim down on the open page', s4.html !== 'none' && s4.ad === 'none', s4);
-    await remove(0);
-    await popup.waitForFunction(() => document.querySelectorAll('#list .card').length === 1);
-    await remove(0);
-    await popup.waitForSelector('#empty:not([hidden])');
+    const storedShims = (): Promise<string[]> => worker.evaluate(() => new Promise<string[]>((resolve, reject) => {
+      const open = indexedDB.open('shim-for-chrome');
+      open.onerror = () => reject(open.error);
+      open.onsuccess = () => {
+        const req = open.result.transaction('shims', 'readonly').objectStore('shims').getAll();
+        req.onsuccess = () => resolve((req.result as Array<{ name: string }>).map((r) => r.name));
+        req.onerror = () => reject(req.error);
+      };
+    }));
+    check('a removal is only hidden while Undo lasts', (await storedShims()).includes('Second fixture'));
+    // Chrome may hold the finishing alarm to its 30-second floor.
+    const finished = await settle(storedShims, (names) => !names.includes('Second fixture'), 75_000);
+    check('once Undo has passed, the finishing pass deletes it', !finished.includes('Second fixture'), finished);
+    check('and it stays unregistered', (await registered()).length === 2);
+    await uninstall();
+    await list.reload();
+    await list.waitForSelector('text=No shims yet');
     const s5 = await settled((s) => s.ad !== 'none' && s.injected === 0);
     check('the page is untouched once every shim is gone', s5.ad !== 'none' && s5.lead !== 'rgb(255, 0, 0)' && s5.injected === 0 && s5.grid !== 'rgb(0, 128, 0)', s5);
     check('nothing registered', (await registered()).length === 0);
@@ -217,7 +284,7 @@ async function main(): Promise<void> {
       };
     }));
     check('the store is empty', stored.shims === 0 && stored.userData === 0, stored);
-    await popup.close();
+    await list.close();
   }
 
   console.log('cross-shim priority on an open page, two installs without a reload between them:');
@@ -233,15 +300,7 @@ async function main(): Promise<void> {
     await fixture.reload();
     const c = await settled((s) => s.html === 'none' && s.lead === 'rgb(255, 0, 0)');
     check('after a reload the same shim wins', c.lead === 'rgb(255, 0, 0)' && c.html === 'none', c);
-    const popup = await ctx.newPage();
-    await popup.goto(`chrome-extension://${extId}/popup.html`);
-    await popup.waitForSelector('#list .card');
-    for (let left = 2; left > 0; left--) {
-      await popup.click('#list .card:first-child button.danger');
-      await popup.click('#list .card:first-child button.danger');
-      await popup.waitForFunction((n) => document.querySelectorAll('#list .card').length === n, left - 1);
-    }
-    await popup.close();
+    await uninstall();
     check('both removed again', (await registered()).length === 0);
   }
 
@@ -284,12 +343,10 @@ async function main(): Promise<void> {
     const dGone = Date.now() + 5000;
     while (Date.now() < dGone && (await registered()).length !== 0) await sleep(100);
     check('withheld again: torn down and unregistered', (await registered()).length === 0 && (await styles()).ad !== 'none');
-    const popup = await ctx.newPage();
-    await popup.goto(`chrome-extension://${extId}/popup.html`);
-    await popup.waitForSelector('#list .card input[type=checkbox]:checked');
-    check('the shim stays installed and enabled', (await popup.$$eval('#list .card .name', (n) => n.length)) === 1);
-    await popup.click('#list .card input[type=checkbox]');
-    await popup.waitForSelector('#list .card input[type=checkbox]:not(:checked)');
+    const list = await settingsOf(ctx, extId);
+    await list.waitForSelector(`${rowOf('Tidy fixture')} [role=switch][aria-checked="true"]`);
+    check('the shim stays installed and enabled', (await listedNames(list)).length === 1);
+    await toggleShim(list, 'Tidy fixture', false);
     check('it can still be disabled while access is withheld', true);
     check('granting access back answers ok', (await hostAccess('ON_ALL_SITES')) === 'ok');
     const d2 = Date.now() + 5000;
@@ -298,18 +355,16 @@ async function main(): Promise<void> {
     await sleep(500);
     const s2 = await styles();
     check('access back, still disabled: the page stays untouched and nothing is registered', s2.ad !== 'none' && (await registered()).length === 0, s2);
-    await popup.click('#list .card input[type=checkbox]');
+    await list.click(`${rowOf('Tidy fixture')} [role=switch]`);
     const s3 = await settled((s) => s.ad === 'none' && s.injected === 1);
     check('enabled again: the open page applies without a reload', s3.ad === 'none' && s3.injected === 1 && s3.grid === 'rgb(0, 128, 0)', s3);
     check('and the registration is back', (await registered()).length === 1);
     await hostAccess('ON_CLICK');
     await settled((s) => s.ad !== 'none');
-    await popup.click('#list .card button.danger');
-    await popup.click('#list .card button.danger');
-    await popup.waitForSelector('#empty:not([hidden])');
+    await uninstall();
     check('removing while access is withheld works', (await registered()).length === 0);
     await hostAccess('ON_ALL_SITES');
-    await popup.close();
+    await list.close();
   }
 
   console.log('the extension disabled and enabled again under an open page:');
@@ -348,18 +403,18 @@ async function main(): Promise<void> {
     // is new to the document waits for its mark to go before it boots. The
     // page is loaded with nothing registered, so enabling the shim injects
     // a fresh runtime into it (an existing one would only sync again).
-    const popup0 = await ctx.newPage();
-    await popup0.goto(`chrome-extension://${extId}/popup.html`);
-    await popup0.waitForSelector('#list .card input[type=checkbox]:checked');
-    await popup0.click('#list .card input[type=checkbox]');
-    await popup0.waitForSelector('#list .card input[type=checkbox]:not(:checked)');
+    const popup0 = await settingsOf(ctx, extId);
+    const tidySwitch = `${rowOf('Tidy fixture')} [role=switch]`;
+    await popup0.waitForSelector(`${tidySwitch}[aria-checked="true"]`);
+    await popup0.click(tidySwitch);
+    await popup0.waitForSelector(`${tidySwitch}[aria-checked="false"]`);
     const dOff = Date.now() + 5000;
     while (Date.now() < dOff && (await registered()).length !== 0) await sleep(100);
     await fixture.goto(`${origin}/apply`);
     await sleep(300);
     check('a page loaded with nothing registered has no runtime', (await styles()).ad !== 'none' && (await fixture.evaluate(() => document.documentElement.getAttribute('data-shim-runtime'))) === null);
     await fixture.evaluate(() => document.documentElement.setAttribute('data-shim-runtime', 'lingering-predecessor'));
-    await popup0.click('#list .card input[type=checkbox]');
+    await popup0.click(tidySwitch);
     await sleep(700);
     const held = await styles();
     check('while a predecessor\'s mark is on the document, the runtime waits', held.ad !== 'none', held);
@@ -370,14 +425,15 @@ async function main(): Promise<void> {
     // A mark that never goes (the page can write the attribute too) only
     // delays the boot: after the wait the runtime takes the document, and
     // the worker, not the mark, settles any real duplicate.
-    await popup0.click('#list .card input[type=checkbox]');
-    await popup0.waitForSelector('#list .card input[type=checkbox]:not(:checked)');
+    await popup0.waitForSelector(`${tidySwitch}[aria-checked="true"]`);
+    await popup0.click(tidySwitch);
+    await popup0.waitForSelector(`${tidySwitch}[aria-checked="false"]`);
     const dOff2 = Date.now() + 5000;
     while (Date.now() < dOff2 && (await registered()).length !== 0) await sleep(100);
     await fixture.goto(`${origin}/apply`);
     await sleep(300);
     await fixture.evaluate(() => document.documentElement.setAttribute('data-shim-runtime', 'planted-by-the-page'));
-    await popup0.click('#list .card input[type=checkbox]');
+    await popup0.click(tidySwitch);
     await sleep(1200);
     const held2 = await styles();
     check('a planted mark holds the runtime off for the wait', held2.ad !== 'none', held2);
@@ -386,13 +442,7 @@ async function main(): Promise<void> {
     const heldMark = await fixture.evaluate(() => document.documentElement.getAttribute('data-shim-runtime'));
     check('and holds the document itself', heldMark !== null && heldMark !== 'planted-by-the-page', heldMark);
     await popup0.close();
-    const popup = await ctx.newPage();
-    await popup.goto(`chrome-extension://${extId}/popup.html`);
-    await popup.waitForSelector('#list .card button.danger');
-    await popup.click('#list .card button.danger');
-    await popup.click('#list .card button.danger');
-    await popup.waitForSelector('#empty:not([hidden])');
-    await popup.close();
+    await uninstall();
     await settled((s) => s.ad !== 'none');
   }
 
@@ -411,10 +461,10 @@ async function main(): Promise<void> {
       { id: 'recover', anchor: css('button.buy-v1'), mutations: [{ kind: 'restyle', properties: { color: 'rgb(0, 128, 0)' } }] },
       { id: 'gone', anchor: css('a.legacy-link'), mutations: [{ kind: 'hide' }] },
       { id: 'elsewhere', anchor: css('#ad'), mutations: [{ kind: 'hide' }] },
-    ]);
+    ], { intent: 'Keep the buy button easy to find.' });
     setDeploy(1);
     await installAll(rebase);
-    const popupPage = async () => { const p = await ctx.newPage(); await p.goto(`chrome-extension://${extId}/popup.html`); await p.waitForSelector('#mode:not(:empty)'); return p; };
+    const popupPage = () => settingsOf(ctx, extId);
     const exported = async (): Promise<{ spec: { version?: number; bundleHash?: string; rules: { id: string; anchor: { primary: { kind: string; value: string }; witness?: unknown } }[] } }> => {
       const p = await popupPage();
       const answer = await p.evaluate(() => chrome.runtime.sendMessage({ type: 'shims.list' }).then((list: { shims: { id: string; name: string }[] }) => {
@@ -503,19 +553,28 @@ async function main(): Promise<void> {
     await sleep(2000);
     const still = await summaryOf();
     check('the rule that only ever applied on another page kind is not: a wrong-page miss', !still.review.some((r) => r.ruleId === 'elsewhere'), still.review);
-    const popup = await popupPage();
-    await popup.waitForSelector('#list .card .pill.warn');
-    const text = (await popup.textContent('#list')) ?? '';
-    check('the popup shows "needs review" with the rule and the version', text.includes('Needs review') && text.includes('gone:') && text.includes('v3'), text.slice(0, 200));
+    const shimId = await (async () => {
+      const p = await popupPage();
+      const { shims } = await askFrom<{ shims: { id: string; name: string }[] }>(p, { type: 'shims.list' });
+      await p.close();
+      return shims.find((x) => x.name === 'Rebase fixture')?.id ?? '';
+    })();
+    const all = await settingsOf(ctx, extId);
+    await all.waitForSelector(`${rowOf('Rebase fixture')}[data-status="review"]`);
+    check('All shims says the rule needs review', ((await all.textContent(rowOf('Rebase fixture'))) ?? '').includes('1 rule needs review'));
+    await all.close();
+    const popup = await settingsOf(ctx, extId, `shim/${encodeURIComponent(shimId)}`);
+    await popup.waitForSelector('#version-1');
+    const text = (await popup.textContent('main')) ?? '';
+    check('the shim\'s page shows its intent', ((await popup.textContent('#shim-intent')) ?? '').includes('Keep the buy button easy to find.'));
+    check('the shim\'s page shows "needs review" with the rule and the version', text.includes('1 rule needs review') && text.includes('gone') && text.includes('Version 3 · current'), text.slice(0, 300));
 
-    await popup.click('#list .card button:has-text("history")');
-    await popup.waitForSelector('#list .card .versions:not([hidden]) button');
-    const entries = await popup.$$eval('#list .card .versions .row', (rows) => rows.map((r) => r.textContent ?? ''));
-    check('history lists every version, newest first: the install and both rebases', entries.length === 3 && entries[0]?.startsWith('v3 · rebase') === true && entries[1]?.startsWith('v2 · rebase') === true && entries[2]?.startsWith('v1 · install') === true, entries);
-    const buttons = await popup.$$eval('#list .card .versions .row', (rows) => rows.map((r) => r.querySelector('button') !== null));
-    check('the current version is marked and has no restore button; the earlier ones do', entries[0]?.includes('current') === true && JSON.stringify(buttons) === '[false,true,true]', { entries, buttons });
-    const restoreV1 = (await popup.$$('#list .card .versions .row button')).at(-1);
-    check('a restore button for an earlier version', restoreV1 !== undefined);
+    const entries = await popup.$$eval('[id^="version-"]', (rows) => rows.map((r) => r.textContent ?? ''));
+    check('history lists every version, newest first: the install and both rebases', entries.length === 3 && entries[0]?.startsWith('Version 3 · current') === true && entries[1]?.includes('Re-found after a site change') === true && entries[2]?.includes('Installed') === true, entries);
+    const buttons = await popup.$$eval('[id^="version-"]', (rows) => rows.map((r) => r.querySelector('button') !== null));
+    check('the current version is marked and has no restore button; the earlier ones do', JSON.stringify(buttons) === '[false,true,true]', { entries, buttons });
+    const restoreV1 = await popup.$('#version-1 button:has-text("Restore")');
+    check('a restore button for an earlier version', restoreV1 !== null);
     if (restoreV1) await restoreV1.click();
     const restored = await settle(exported, (f) => (f.spec.version ?? 1) === 4, 10000);
     check('restoring v1 is a forward change: version 4 with v1\'s anchors', (restored.spec.version ?? 1) === 4 && restored.spec.rules.find((r) => r.id === 'promote')?.anchor.primary.value === 'button.buy-v1', { version: restored.spec.version });
@@ -535,12 +594,7 @@ async function main(): Promise<void> {
     await popup.close();
     await page.close();
     setDeploy(1);
-    const popup2 = await popupPage();
-    const index = await popup2.$$eval('#list .card .name', (n) => n.findIndex((x) => x.textContent === 'Rebase fixture'));
-    await popup2.click(`#list .card:nth-child(${index + 1}) button.danger`);
-    await popup2.click(`#list .card:nth-child(${index + 1}) button.danger`);
-    await popup2.waitForFunction((name) => ![...document.querySelectorAll('#list .card .name')].some((n) => n.textContent === name), 'Rebase fixture');
-    await popup2.close();
+    await uninstall('Rebase fixture');
   }
 
   console.log('match.paths, judged on the URL each document committed at:');
@@ -581,10 +635,10 @@ async function main(): Promise<void> {
 
   console.log('a refusal:');
   {
-    const { page, heading } = await install(scripted);
-    check('a script rule is refused in declarative mode', heading.startsWith('Cannot install'), heading);
-    const problems = await page.$$eval('#review ul.problems li', (li) => li.map((x) => x.textContent ?? ''));
+    const { page, state, heading, problems } = await install(scripted);
+    check('a script rule is held back in declarative mode: user scripts would run it', state === 'blocked', heading);
     check('naming the rule and user scripts', problems.some((t) => t.includes('"script"')) && problems.some((t) => t.includes('user scripts')), problems);
+    check('and it can\'t be added from there', (await page.$('#add-commit')) === null);
     await page.close();
   }
 

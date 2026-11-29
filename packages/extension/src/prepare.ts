@@ -1,6 +1,6 @@
 // The install check, in a sandboxed extension page. An extension page's CSP
 // permits no eval, so core's syntax probe (the handler-module check inside
-// packShim) cannot run on the install page itself and would refuse every
+// packShim) cannot run on the settings page itself and would refuse every
 // handler as unparseable. A sandboxed page (manifest "sandbox") has its own
 // CSP that permits eval, no chrome.* API and an opaque origin; the install
 // page embeds this one in a hidden frame and asks it over postMessage. Only

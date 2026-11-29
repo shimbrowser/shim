@@ -116,7 +116,14 @@ export function settingsKey(declarer: SettingsDeclarer | null | undefined, store
 
 /** A required field with no default and no stored value: the shim needs setup before it can do what it says. */
 export function needsSetup(declarer: SettingsDeclarer | null | undefined, stored: Record<string, unknown>, secrets: SecretPresence = NO_SECRETS): boolean {
-  return settingsFields(declarer).some((f) => f.required && f.default === undefined && !(f.type === 'secret' ? secrets.has(f.key) : own(stored, f.key)));
+  return setupNeed(declarer, stored, secrets) !== null;
+}
+
+/** What setup a shim is waiting for: a secret (its API key, as the lists say), another setting, or nothing. */
+export function setupNeed(declarer: SettingsDeclarer | null | undefined, stored: Record<string, unknown>, secrets: SecretPresence = NO_SECRETS): 'key' | 'settings' | null {
+  const missing = settingsFields(declarer).filter((f) => f.required && f.default === undefined && !(f.type === 'secret' ? secrets.has(f.key) : own(stored, f.key)));
+  if (!missing.length) return null;
+  return missing.some((f) => f.type === 'secret') ? 'key' : 'settings';
 }
 
 /**

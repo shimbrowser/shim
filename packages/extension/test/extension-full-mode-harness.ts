@@ -28,7 +28,7 @@ import fs from 'fs';
 import path from 'path';
 import type { BrowserContext, Page, Worker } from 'playwright';
 import {
-  workDir, extensionCopy, fixtureServer, shimWriter, css, launch, workerOf, installer, configureExtension, setExtensionEnabled, popupOf,
+  workDir, extensionCopy, fixtureServer, shimWriter, css, launch, workerOf, installer, configureExtension, setExtensionEnabled, settingsOf, rowOf, askFrom,
   settle, sleep, FIXTURE_ALIAS, FIXTURE_OWN, FIXTURE_HELD,
 } from './smoke-helpers';
 
@@ -148,34 +148,40 @@ async function main(): Promise<void> {
     original: (() => { const o = document.querySelector('#root-target .original'); return o ? getComputedStyle(o).display : null; })(),
   }));
 
+  // All shims on the settings page: each row's switch, and its status.
+  const switchOf = (name: string): string => `${rowOf(name)} [role=switch]`;
+  const rowsOf = (page: Page): Promise<Array<{ name: string | null; status: string | null; text: string; toggle: boolean }>> => page.$$eval('[data-shim]', (rows) => rows.map((r) => {
+    const sw = r.querySelector('[role=switch]');
+    return { name: r.getAttribute('data-name'), status: r.getAttribute('data-status'), text: r.textContent ?? '', toggle: sw !== null && !(sw as HTMLButtonElement).disabled };
+  }));
+  const allShims = async (): Promise<Page> => { const p = await settingsOf(ctx, extId); await p.waitForSelector('[data-shim]'); return p; };
+
   console.log('the toggle:');
   {
     check('a fresh profile boots without user scripts (declarative mode)', (await userScriptsState(worker)) !== 'object');
-    const popup = await popupOf(ctx, extId);
-    check('the popup says so and offers the way to turn them on', ((await popup.textContent('#mode')) ?? '').startsWith('Declarative mode') && (await popup.$('#mode button.link')) !== null);
-    await popup.close();
+    const scripts = await settingsOf(ctx, extId, 'scripts');
+    check('the settings page says so and offers the way to turn them on', (await scripts.$('#scripts-off')) !== null && (await scripts.$('#scripts-open')) !== null);
+    await scripts.close();
     check('allowing user scripts answers ok', (await configureExtension(ctx, extId, { userScriptsAccess: true })) === 'ok');
     await ctx.close();
     ctx = await launch(ext, profile);
     watch(ctx);
     ({ worker, extId } = await workerOf(ctx));
     check('after a relaunch the worker has the API', (await userScriptsState(worker)) === 'object');
-    const popup2 = await popupOf(ctx, extId);
-    check('and the popup names full mode', ((await popup2.textContent('#mode')) ?? '').startsWith('User scripts on'));
-    await popup2.close();
+    const scripts2 = await settingsOf(ctx, extId, 'scripts');
+    check('and the settings page names full mode', (await scripts2.$('#scripts-on')) !== null);
+    await scripts2.close();
   }
 
-  const { install, installAll } = installer(ctx, extId);
+  const { install, installAll, commit } = installer(ctx, extId);
   let declarativePage: Page;
 
   console.log('a shim with handlers installs and runs:');
   {
-    const { page, heading } = await install(scripted);
-    check('the review is ready (the sandboxed check parsed the handlers)', heading.startsWith('Ready to install'), heading);
-    const facts = await page.$$eval('#review dl dd', (dd) => dd.map((d) => d.textContent));
-    check('and names the kinds', (facts[2] ?? '').startsWith('3 (hide, script, replace-root)'), facts);
-    await page.click('#review button.primary');
-    await page.waitForSelector('#result:not([hidden]) h2', { timeout: 15000 });
+    const { page, state, heading, facts } = await install(scripted);
+    check('the review is ready (the sandboxed check parsed the handlers)', state === 'review', heading);
+    check('and says it runs code on the page', facts.includes('Runs code on the page'), facts);
+    await commit(page);
     await page.close();
     const regs = await userScripts();
     check('one user script, for the shim\'s host, engine then runtime, in the user-script world',
@@ -195,6 +201,15 @@ async function main(): Promise<void> {
     await strict.reload();
     const v2 = await strictSettled((v) => v.badge === 'visits:2');
     check('api.storage persisted through the worker: the next load counts the visit', v2.badge === 'visits:2', v2);
+    // A .shim file carries saved data only when asked to.
+    const exp = await settingsOf(ctx, extId);
+    const { shims } = await askFrom<{ shims: Array<{ id: string; name: string }> }>(exp, { type: 'shims.list' });
+    const sid = shims.find((x) => x.name === 'Scripted fixture')?.id ?? '';
+    const plain = JSON.parse((await askFrom<{ file: string }>(exp, { type: 'shims.export', id: sid })).file) as { userData?: unknown[] };
+    const withData = JSON.parse((await askFrom<{ file: string }>(exp, { type: 'shims.export', id: sid, withData: true })).file) as { userData?: unknown[] };
+    check('a plain export carries no saved data', plain.userData === undefined || (Array.isArray(plain.userData) && plain.userData.length === 0), plain.userData);
+    check('an export with saved data carries the visit count', Array.isArray(withData.userData) && withData.userData.length > 0, withData.userData);
+    await exp.close();
   }
 
   console.log('a second runtime from the other world on the same page:');
@@ -235,17 +250,17 @@ async function main(): Promise<void> {
 
   console.log('live changes over the runtime\'s port:');
   {
-    const popup = await popupOf(ctx, extId);
-    await popup.waitForSelector('#list .card input[type=checkbox]:checked');
-    await popup.click('#list .card:nth-child(1) input[type=checkbox]');
+    const popup = await allShims();
+    await popup.waitForSelector(`${switchOf('Scripted fixture')}[aria-checked="true"]`);
+    await popup.click(switchOf('Scripted fixture'));
     const off = await strictSettled((v) => v.badge === null && v.ad !== 'none');
     check('disabling tears the shim down on the open page: badge gone, hide gone', off.badge === null && off.ad !== 'none', off);
     check('and the handler\'s api.cleanup ran once', off.cleanups === 1, off);
     const offApply = await applySettled((v) => v.root === 0 && v.original !== 'none');
     check('replace-root is undone on the other open page', offApply.root === 0 && offApply.original !== 'none', offApply);
     check('nothing registered while it is off', (await userScripts()).length === 0);
-    await popup.waitForSelector('#list .card:nth-child(1) input[type=checkbox]:not(:checked)');
-    await popup.click('#list .card:nth-child(1) input[type=checkbox]');
+    await popup.waitForSelector(`${switchOf('Scripted fixture')}[aria-checked="false"]`);
+    await popup.click(switchOf('Scripted fixture'));
     const on = await strictSettled((v) => v.badge !== null && v.ad === 'none');
     check('re-enabling starts it again on the open page, the handler compiled again', on.badge === 'visits:3' && on.ad === 'none', on);
     check('registered again', (await userScripts()).length === 1);
@@ -254,21 +269,24 @@ async function main(): Promise<void> {
 
   console.log('injection into a page with no runtime (userScripts.execute):');
   {
-    const popup = await popupOf(ctx, extId);
-    await popup.click('#list .card:nth-child(1) input[type=checkbox]');
-    await popup.waitForSelector('#list .card:nth-child(1) input[type=checkbox]:not(:checked)');
+    const popup = await allShims();
+    await popup.waitForSelector(`${switchOf('Scripted fixture')}[aria-checked="true"]`);
+    await popup.click(switchOf('Scripted fixture'));
+    await popup.waitForSelector(`${switchOf('Scripted fixture')}[aria-checked="false"]`);
     check('nothing registered', (await userScripts()).length === 0);
     const fresh = await ctx.newPage();
     await fresh.goto(`${origin}/strict`);
     await sleep(300);
     const before = await strictView(fresh);
     check('a fresh page loads with no runtime', before.badge === null && before.ad !== 'none', before);
-    await popup.click('#list .card:nth-child(1) input[type=checkbox]');
+    await popup.click(switchOf('Scripted fixture'));
     const after = await settle(() => strictView(fresh), (v) => v.badge !== null && v.ad === 'none');
     check('enabling injects the engine and the runtime into it, no reload', after.badge !== null && after.ad === 'none', after);
-    await popup.click('#list .card:nth-child(1) input[type=checkbox]');
+    await popup.waitForSelector(`${switchOf('Scripted fixture')}[aria-checked="true"]`);
+    await popup.click(switchOf('Scripted fixture'));
     await settle(() => strictView(fresh), (v) => v.badge === null);
-    await popup.click('#list .card:nth-child(1) input[type=checkbox]');
+    await popup.waitForSelector(`${switchOf('Scripted fixture')}[aria-checked="false"]`);
+    await popup.click(switchOf('Scripted fixture'));
     const again = await settle(() => strictView(fresh), (v) => v.badge !== null);
     check('a second cycle reuses the first runtime (one engine per document)', again.badge !== null && again.cleanups === 1, again);
     await fresh.close();
@@ -372,9 +390,8 @@ async function main(): Promise<void> {
 
   console.log('a handler that does not parse:');
   {
-    const { page, heading } = await install(broken);
-    check('is refused at install', heading.startsWith('Cannot install'), heading);
-    const problems = await page.$$eval('#review ul.problems li', (li) => li.map((x) => x.textContent ?? ''));
+    const { page, state, heading, problems } = await install(broken);
+    check('is refused at install', state === 'refused', heading);
     check('by the syntax check, naming the handler file', problems.some((t) => t.includes('handlers/bad.js') && t.includes('does not parse as JavaScript')), problems);
     await page.close();
   }
@@ -401,10 +418,13 @@ async function main(): Promise<void> {
     await page.reload();
     const v2 = await settle(() => applyView(page), (v) => v.ad === 'none');
     check('a reload runs it as a content script', v2.ad === 'none' && v2.root === 0, v2);
-    const popup = await popupOf(ctx, extId);
-    check('the popup names declarative mode', ((await popup.textContent('#mode')) ?? '').startsWith('Declarative mode'));
-    const pills = await popup.$$eval('#list .card', (cards) => cards.map((c) => ({ name: c.querySelector('.name')?.textContent, pill: c.querySelector('.pill')?.textContent ?? null })));
-    check('and the shim with handlers shows "needs user scripts"', pills.some((p) => p.name === 'Scripted fixture' && p.pill === 'Needs user scripts'), pills);
+    const scripts = await settingsOf(ctx, extId, 'scripts');
+    check('the settings page names declarative mode', (await scripts.$('#scripts-off')) !== null);
+    check('and names the shim waiting on it', ((await scripts.textContent('#scripts-off')) ?? '').includes('Scripted fixture'));
+    await scripts.close();
+    const popup = await allShims();
+    const pills = await rowsOf(popup);
+    check('and the shim with handlers shows "needs user scripts"', pills.some((p) => p.name === 'Scripted fixture' && p.status === 'blocked' && p.text.includes('needs user scripts')), pills);
     await popup.close();
     const open = await applySettled((v) => v.root === 0);
     check('a page open from full mode drops its handler shim on the nudge and keeps the declarative one', open.root === 0 && open.original !== 'none' && open.ad === 'none', open);
@@ -450,13 +470,13 @@ async function main(): Promise<void> {
         root: document.querySelectorAll('#root-target .fm-root').length,
       }));
       check('after the late answer: one runtime holds the document, the handler shim runs, nothing is duplicated', after.marks && after.root === 1 && after.ad === 'none' && after.sheets === 1, after);
-      const popup = await popupOf(ctx, extId);
-      const tidyIndex = await popup.$$eval('#list .card .name', (n) => n.findIndex((x) => x.textContent === 'Tidy fixture'));
-      await popup.click(`#list .card:nth-child(${tidyIndex + 1}) input[type=checkbox]`);
+      const popup = await allShims();
+      await popup.waitForSelector(`${switchOf('Tidy fixture')}[aria-checked="true"]`);
+      await popup.click(switchOf('Tidy fixture'));
       const tidyOff = await settle(() => applyView(declarativePage), (v) => v.ad !== 'none');
       check('disabling the declarative shim removes its output there (the retired runtime kept nothing)', tidyOff.ad !== 'none' && tidyOff.root === 1, tidyOff);
-      await popup.waitForSelector('#list .card input[type=checkbox]:not(:checked)');
-      await popup.click(`#list .card:nth-child(${tidyIndex + 1}) input[type=checkbox]`);
+      await popup.waitForSelector(`${switchOf('Tidy fixture')}[aria-checked="false"]`);
+      await popup.click(switchOf('Tidy fixture'));
       await settle(() => applyView(declarativePage), (v) => v.ad === 'none');
       await popup.close();
     }
@@ -481,15 +501,13 @@ async function main(): Promise<void> {
     check('the page open from declarative mode is handed to a user-script runtime: the handler shim runs there without a reload', handed.root === 1 && handed.ad === 'none', handed);
     const sheets = await declarativePage.evaluate(() => ({ marks: document.documentElement.getAttribute('data-shim-runtime') !== null, hide: document.querySelectorAll('style[data-shim]').length }));
     check('one runtime holds the document', sheets.marks, sheets);
-    const popup = await popupOf(ctx, extId);
-    const toggleScripted = async (): Promise<void> => {
-      const index = await popup.$$eval('#list .card .name', (n) => n.findIndex((x) => x.textContent === 'Scripted fixture'));
-      await popup.click(`#list .card:nth-child(${index + 1}) input[type=checkbox]`);
-    };
+    const popup = await allShims();
+    await popup.waitForSelector(`${switchOf('Scripted fixture')}[aria-checked="true"]`);
+    const toggleScripted = async (): Promise<void> => { await popup.click(switchOf('Scripted fixture')); };
     await toggleScripted();
     const off = await settle(() => applyView(declarativePage), (v) => v.root === 0);
     check('disabling the handler shim from the popup reaches that page', off.root === 0 && off.ad === 'none', off);
-    await popup.waitForSelector('#list .card input[type=checkbox]:not(:checked)');
+    await popup.waitForSelector(`${switchOf('Scripted fixture')}[aria-checked="false"]`);
     await toggleScripted();
     const on = await settle(() => applyView(declarativePage), (v) => v.root === 1);
     check('and enabling it again starts it there', on.root === 1 && on.ad === 'none', on);
@@ -505,11 +523,13 @@ async function main(): Promise<void> {
     watch(ctx);
     ({ worker, extId } = await workerOf(ctx));
     check('after a relaunch the worker runs declarative', (await userScriptsState(worker)) !== 'object');
-    const popup = await popupOf(ctx, extId);
-    check('the popup names declarative mode', ((await popup.textContent('#mode')) ?? '').startsWith('Declarative mode'));
-    const pills = await popup.$$eval('#list .card', (cards) => cards.map((c) => ({ name: c.querySelector('.name')?.textContent, pill: c.querySelector('.pill')?.textContent ?? null, toggle: c.querySelector('input[type=checkbox]') !== null })));
-    check('the shim with handlers shows "needs user scripts" and no toggle', pills.some((p) => p.name === 'Scripted fixture' && p.pill === 'Needs user scripts' && !p.toggle), pills);
-    check('the declarative shim keeps its toggle', pills.some((p) => p.name === 'Tidy fixture' && p.pill === null && p.toggle), pills);
+    const scripts = await settingsOf(ctx, extId, 'scripts');
+    check('the settings page names declarative mode', (await scripts.$('#scripts-off')) !== null);
+    await scripts.close();
+    const popup = await allShims();
+    const pills = await rowsOf(popup);
+    check('the shim with handlers shows "needs user scripts" and no toggle', pills.some((p) => p.name === 'Scripted fixture' && p.status === 'blocked' && !p.toggle), pills);
+    check('the declarative shim keeps its toggle', pills.some((p) => p.name === 'Tidy fixture' && p.status === 'running' && p.toggle), pills);
     await popup.close();
     const d = Date.now() + 5000;
     while (Date.now() < d && (await contentScripts()).length !== 1) await sleep(100);
@@ -545,8 +565,8 @@ async function main(): Promise<void> {
       { id: 'hide-ad', anchor: css('#ad'), mutations: [{ kind: 'hide' }] },
     ], { settings: [{ key: 'token', type: 'secret' }] });
     const refused = await inst.install(secretive);
-    const problems = await refused.page.$$eval('#review ul.problems li', (li) => li.map((x) => x.textContent ?? ''));
-    check('a shim with a secret setting that declares no use is refused at install, naming the field and the fix', refused.heading.startsWith('Cannot install')
+    const problems = refused.problems;
+    check('a shim with a secret setting that declares no use is refused at install, naming the field and the fix', refused.state === 'refused'
       && problems.some((p) => p.includes('"token"') && p.includes('without `use`')), { heading: refused.heading, problems });
     await refused.page.close();
 
@@ -575,32 +595,68 @@ async function main(): Promise<void> {
       typeof first?.own === 'object' && first.own !== null && (first.own as { private?: unknown }).private === true, first);
     check('but not a site the extension holds for another shim', typeof first?.held === 'string' && first.held.includes('for another shim'), first);
 
-    const popup = await popupOf(ctx, extId);
-    const card = popup.locator('#list .card', { has: popup.locator('.name', { hasText: 'Configured fixture' }) });
-    check('the popup says the shim needs setup (a required setting has no value)', (await card.locator('.pill.warn').textContent()) === 'Needs setup');
-    const [settingsPage] = await Promise.all([ctx.waitForEvent('page'), card.locator('button', { hasText: 'settings' }).click()]);
+    const popup = await allShims();
+    const cfgRow = rowOf('Configured fixture');
+    await popup.waitForSelector(cfgRow);
+    check('All shims says the shim needs setup (a required setting has no value)', (await popup.getAttribute(cfgRow, 'data-status')) === 'setup' && ((await popup.textContent(cfgRow)) ?? '').includes('Needs setup'));
+    const cfgId = (await popup.getAttribute(cfgRow, 'data-shim')) ?? '';
+    await popup.click(`${cfgRow} button:has-text("Set up")`);
+    const settingsPage = popup;
     await settingsPage.waitForSelector('#field-limit');
-    check('the settings page names the shim', ((await settingsPage.textContent('#title')) ?? '').startsWith('Configured fixture'));
+    check('Set up opens the shim\'s page, named for it', ((await settingsPage.textContent('main h1')) ?? '') === 'Configured fixture');
     await settingsPage.fill('#field-limit', '7');
-    await settingsPage.locator('#field-limit').dispatchEvent('change');
+    await settingsPage.press('#field-limit', 'Enter');
     await settingsPage.fill('#field-greeting', 'hi there');
-    await settingsPage.locator('#field-greeting').dispatchEvent('change');
-    const saved = await settle(() => settingsPage.$$eval('.status.ok', (s) => s.length), (n) => n === 2);
+    await settingsPage.press('#field-greeting', 'Enter');
+    const saved = await settle(async () => (await askFrom<{ fields: Array<{ key: string; isSet: boolean }> }>(settingsPage, { type: 'settings.fields', id: cfgId })).fields.filter((f) => f.isSet).length, (n) => n === 2);
     check('each value is saved as it changes', saved === 2, saved);
     const after = await settle(read, (v) => v?.greeting === 'hi there' && v.limit === 7, 15000);
     check('the open page picks them up: the shim reboots and its handler reads the new values', after?.greeting === 'hi there' && after.limit === 7, after);
     await page.reload();
     const reloaded = await settle(read, (v) => v?.limit === 7, 15000);
     check('and they persist across a reload', reloaded?.greeting === 'hi there' && reloaded.limit === 7, reloaded);
-    await popup.reload();
-    await popup.waitForSelector('#mode:not(:empty)');
-    const pillAfter = await popup.locator('#list .card', { has: popup.locator('.name', { hasText: 'Configured fixture' }) }).locator('.pill.warn').count();
-    check('with the required value set, "needs setup" is gone', pillAfter === 0, pillAfter);
-    await settingsPage.locator('.field', { has: settingsPage.locator('#field-greeting') }).locator('button', { hasText: 'reset to default' }).click();
+    const list = await allShims();
+    const statusAfter = await list.getAttribute(cfgRow, 'data-status');
+    check('with the required value set, "needs setup" is gone', statusAfter === 'running', statusAfter);
+    await list.close();
+    await settingsPage.click('#field-greeting-reset');
     const reset = await settle(read, (v) => v?.greeting === 'hello', 15000);
     check('reset to default: the field reads its default again on the open page', reset?.greeting === 'hello' && reset.limit === 7, reset);
+    check('a stored value with no default offers Clear', ((await settingsPage.textContent('#field-limit-reset')) ?? '') === 'Clear');
+    await settingsPage.click('#field-limit-reset');
+    const cleared = await settle(read, (v) => v?.limit === null, 15000);
+    check('Clear leaves it unset: the handler reads undefined', cleared?.limit === null && cleared.greeting === 'hello', cleared);
+    const fields = (await askFrom<{ fields: Array<{ key: string; isSet: boolean }> }>(settingsPage, { type: 'settings.fields', id: cfgId })).fields;
+    check('and settings.fields says so', fields.find((f) => f.key === 'limit')?.isSet === false, fields);
+
+    // Settings pasted from the Shim browser's export: every ticked value is saved, and the fields show them at once.
+    await settingsPage.click('#paste-open');
+    await settingsPage.fill('#paste-text', '# Shim settings: Config\ngreeting="from a paste"\nlimit=9\n');
+    await settingsPage.click('#paste-review');
+    await settingsPage.click('#paste-import');
+    await settingsPage.waitForSelector('#paste-settings', { state: 'detached' });
+    const pastedRead = await settle(read, (v) => v?.greeting === 'from a paste' && v.limit === 9, 15000);
+    check('a paste saves both values, and the open page reads them', pastedRead?.greeting === 'from a paste' && pastedRead.limit === 9, pastedRead);
+    await settingsPage.waitForFunction(() => (document.querySelector<HTMLInputElement>('#field-greeting')?.value === 'from a paste') && (document.querySelector<HTMLInputElement>('#field-limit')?.value === '9'), undefined, { timeout: 10000 }).catch(() => undefined);
+    const shownValues = await settingsPage.evaluate(() => [document.querySelector<HTMLInputElement>('#field-greeting')?.value, document.querySelector<HTMLInputElement>('#field-limit')?.value]);
+    check('and both fields show the pasted values', shownValues[0] === 'from a paste' && shownValues[1] === '9', shownValues);
+    // A value saved with the field itself while a review is open: the review plans again, and that row no longer goes in unasked.
+    await settingsPage.click('#field-limit-reset');
+    await settle(read, (v) => v?.limit === null, 15000);
+    await settingsPage.click('#paste-open');
+    await settingsPage.fill('#paste-text', 'limit=11\n');
+    await settingsPage.click('#paste-review');
+    await settingsPage.waitForSelector('#paste-settings [data-key="limit"] [role=checkbox][data-state="checked"]');
+    await settingsPage.fill('#field-limit', '12');
+    await settingsPage.press('#field-limit', 'Enter');
+    await settle(read, (v) => v?.limit === 12, 15000);
+    await settingsPage.waitForSelector('#paste-settings [data-key="limit"]:has-text("Replaces yours")', { timeout: 10000 }).catch(() => undefined);
+    const restaled = await settingsPage.$eval('#paste-settings [data-key="limit"]', (row) => [row.textContent ?? '', row.querySelector('[role=checkbox]')?.getAttribute('data-state') ?? '']);
+    const [restaledText = '', restaledState = ''] = restaled;
+    check('a value saved by hand under an open review turns its row into an unticked replacement', restaledText.includes('Replaces yours') && restaledState === 'unchecked', restaled);
+    await settingsPage.click('#paste-settings button:has-text("Back")');
+    await settingsPage.click('#paste-settings button:has-text("Cancel")');
     await settingsPage.close();
-    await popup.close();
     await page.close();
   }
 

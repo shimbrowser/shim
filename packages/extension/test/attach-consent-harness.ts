@@ -77,6 +77,20 @@ async function main(): Promise<void> {
   ac.abort();
   check('the agent going away cancels', JSON.stringify(await p6) === '{"allowed":false,"reason":"cancelled"}');
   check('an already-aborted request never pends', JSON.stringify(await gate.request(subject(), ac.signal)) === '{"allowed":false,"reason":"cancelled"}' || gate.isRemembered('site.test'));
+  // Forgetting one remembered host ("Allowed sites" › Remove): it asks again.
+  {
+    const before = changes.length;
+    check('forget answers true for a remembered host', gate.forget('site.test'));
+    check('…which is no longer remembered', !gate.isRemembered('site.test') && !gate.remembered().includes('site.test'));
+    check('…and listeners hear it (the worker mirrors the set there)', changes.length === before + 1);
+    check('forget answers false for a host not remembered', !gate.forget('site.test') && !gate.forget('never.test'));
+    const again = gate.request(subject({ scope: 'site.test' }));
+    await tick();
+    const waiting = gate.pending().find((p) => p.scope === 'site.test');
+    check('the next request there asks again', waiting !== undefined);
+    if (waiting) gate.answer(waiting.id, 'deny');
+    check('…and is answered by the card', JSON.stringify(await again) === '{"allowed":false,"reason":"denied"}');
+  }
   const p7 = gate.request(subject({ scope: 'reset.test' }));
   gate.remember(['seeded.test']);
   gate.reset();

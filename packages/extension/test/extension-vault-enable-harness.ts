@@ -2,13 +2,15 @@
 // Chromium with user scripts allowed. The service a secret goes to is NOT
 // in the manifest: its access comes only from approving.
 //
-//   - the install review lists each placed secret (origin, header or
+//   - the Add a shim review lists each placed secret (service, header or
 //     parameter, format; the query one with the logs and report-collector
-//     disclosure), and approving one there asks Chrome for the service's
-//     access in the install click, with the shim's own sites;
-//   - the settings page approves the other the same way; a denied prompt
-//     leaves it unapproved, and a direct approval without the access is
-//     refused;
+//     disclosure); adding asks Chrome for the shim's own sites only and
+//     approves no key, and with keys goes straight to the shim's page;
+//   - there, Save stores a key and asks Chrome for nothing; Approve, a click
+//     of its own, asks for the key's service and approves it; Clear drops one
+//     value and leaves the other; after a
+//     revoke, Approve asks the same way; a denied prompt leaves it
+//     unapproved, and a direct approval without the access is refused;
 //   - the handler reads presence only; the header and the query secret reach
 //     the service placed exactly, and the page never holds a value;
 //   - another shim's plain fetch to the service is not refused as held: it
@@ -23,7 +25,7 @@
 //
 // Chrome's permission prompt cannot be clicked here. The first yes is given
 // on chrome://extensions (developerPrivate, as the user would), so the real
-// request in the install click answers without a prompt; Chrome then
+// request on the shim's page answers without a prompt; Chrome then
 // answers a request for access the extension itself gave back without one
 // too, so the later real clicks run as they would. A denial is the page's
 // request answered no (stubbed). Once the user has withdrawn access on
@@ -40,7 +42,7 @@ import { execFileSync } from 'child_process';
 import type { AddressInfo } from 'net';
 import type { BrowserContext, Page } from 'playwright';
 import type { PreviewRule } from '@shimbrowser/core/page-host';
-import { workDir, extensionCopy, fixtureServer, shimWriter, css, launch, workerOf, installer, configureExtension, settle, sleep } from './smoke-helpers';
+import { workDir, extensionCopy, fixtureServer, shimWriter, css, launch, workerOf, installer, configureExtension, readReview, settle, sleep } from './smoke-helpers';
 import { proxyHost } from './host-proxy';
 
 let failures = 0;
@@ -209,58 +211,84 @@ async function main(): Promise<void> {
   let ID = '';
   {
     // Standing in for the user's yes to Chrome's prompt: the service granted
-    // on chrome://extensions, so the install click's real request answers
+    // on chrome://extensions, so the real requests on the shim's page answer
     // without one.
     check('granting the service on chrome://extensions answers ok', (await siteAccess('add')) === 'ok');
     const page = await ctx.newPage();
     await recordRequests(page, null);
-    await page.goto(`chrome-extension://${extId}/install.html`);
-    await page.setInputFiles('#file', vaultFile);
-    await page.waitForSelector('#review:not([hidden]) h2');
-    const text = await page.locator('.secrets').textContent() ?? '';
-    check('it lists the header secret: origin, header and format', text.includes(`${ORIGIN} in the Authorization header`) && text.includes('"Bearer {}"'), text);
-    check('it lists the query secret with the logs and report-collector disclosure', text.includes('web address as "key"') && text.includes('logs') && text.includes('error-report collector'), text);
-    check('the shim\'s own words are marked as its own', text.includes('The shim calls it: Service key'));
-    await page.locator('.secret input[type=checkbox]').nth(0).check();
-    await page.click('#review button.primary');
-    await page.waitForSelector('#result:not([hidden]) h2', { timeout: 15000 });
+    await page.goto(`chrome-extension://${extId}/settings.html#add`);
+    await page.setInputFiles('#add-file', vaultFile);
+    const review = await readReview(page);
+    const text = (await page.textContent('#add-review')) ?? '';
+    const apiHost = new URL(ORIGIN).host;
+    check('it lists the header secret: service, header and format', text.includes(`Added to requests to ${apiHost}, in the Authorization header as “Bearer …”`), text);
+    check('it lists the query secret with the logs and report-collector disclosure', text.includes('in the web address as key=…') && text.includes('logs') && text.includes('error-report collector'), text);
+    check('each key row names its service', review.facts.filter((f) => f === `Sends a key to ${apiHost}`).length === 2, review.facts);
+    check('and gives the shim\'s own label as its words', text.includes('The shim calls it “Service key”') && text.includes('The shim calls it “Maps key”'), text);
+    check('setting the keys up right after adding is on by default', (await page.getAttribute('#add-setup-key', 'data-state')) === 'checked');
+    await page.click('#add-commit');
+    await page.waitForSelector('[id^="secret-"]', { timeout: 15000 });
+    check('with keys and set-up on, adding goes straight to the shim\'s page', page.url().includes('settings.html#shim/'), page.url());
     const req = await asked(page);
-    check('one request, in the install click, for the shim\'s sites and the approved service', req.length === 1 && (req[0]?.origins ?? []).includes(ACCESS) && (req[0]?.origins ?? []).includes('*://127.0.0.1/*'), req);
+    check('one request, in the add click, for the shim\'s own sites only', req.length === 1 && JSON.stringify(req[0]?.origins) === JSON.stringify(['*://127.0.0.1/*']), req);
     await page.close();
     const shims = (await ask<{ shims: Array<{ id: string; name: string }> }>({ type: 'shims.list' }, 'popup.html')).shims;
     ID = shims.find((s) => s.name === 'Vault service')?.id ?? '';
     const grants = (await ask<{ grants: Array<{ key: string; state: string; access: string }> }>({ type: 'grants.list', id: ID })).grants;
-    check('the approved secret is granted at install, the other not', grants.find((g) => g.key === 'apiKey')?.state === 'granted' && grants.find((g) => g.key === 'mapsKey')?.state === 'none', grants);
+    check('adding approves no key', grants.every((g) => g.state === 'none'), grants);
     check('each grant names the access it owns', grants.every((g) => g.access === ACCESS), grants);
   }
   const { installAll } = installer(ctx, extId);
   await installAll(otherFile);
 
-  console.log('setup, enter, approve (the settings page):');
+  console.log('setup and enter (the settings page):');
+  const shimUrl = `chrome-extension://${extId}/settings.html#shim/${encodeURIComponent(ID)}`;
   const settings = await ctx.newPage();
   await recordRequests(settings, null);
-  await settings.goto(`chrome-extension://${extId}/settings.html?shim=${encodeURIComponent(ID)}`);
-  await settings.waitForSelector('#vault .vault-form');
-  const inputs = settings.locator('#vault input[type=password]');
-  await inputs.nth(0).fill(PASS);
-  await inputs.nth(1).fill(PASS);
-  await settings.click('#vault button.primary');
-  await settings.waitForFunction(() => (document.querySelector('#vault')?.textContent ?? '').includes('Unlocked until'));
+  await settings.goto(`chrome-extension://${extId}/settings.html#vault`);
+  await settings.click('#vault-setup-start');
+  await settings.fill('#vault-new-pass', PASS);
+  await settings.fill('#vault-new-pass-again', PASS);
+  await settings.click('#vault-create');
+  await settings.waitForSelector('#vault-lock');
   type Grants = { grants: Array<{ key: string; state: string; isSet: boolean; review: string }> };
   const grantOf = async (key: string) => (await ask<Grants>({ type: 'grants.list', id: ID })).grants.find((g) => g.key === key);
-  for (const [i, value] of [[0, SECRET], [1, MAPS]] as const) {
-    await settings.locator('.trusted').nth(i).locator('input[type=password]').fill(value);
-    await settings.locator('.trusted').nth(i).locator('button', { hasText: 'save' }).click();
-    await settle(() => grantOf(i === 0 ? 'apiKey' : 'mapsKey'), (g) => g?.isSet === true);
-    await settings.waitForFunction((n) => (document.querySelectorAll('.trusted')[n]?.textContent ?? '').includes('Clear'), i);
+  await settings.goto(shimUrl);
+  await settings.reload();
+  const enter = async (key: string, value: string): Promise<void> => {
+    await settings.click(`#secret-${key} button:has-text("Set up")`);
+    await settings.fill(`#secret-${key}-value`, value);
+    await settings.click(`#secret-${key} button[type=submit]`);
+    await settle(() => grantOf(key), (g) => g?.isSet === true);
+    if ((await grantOf(key))?.state !== 'granted') {
+      await settings.waitForSelector(`#secret-${key} button:has-text("Approve")`);
+      await settings.click(`#secret-${key} button:has-text("Approve")`);
+    }
+    await settings.waitForSelector(`#secret-${key} :text("Saved · approved")`);
+  };
+  {
+    await settings.click('#secret-apiKey button:has-text("Set up")');
+    await settings.fill('#secret-apiKey-value', SECRET);
+    await settings.click('#secret-apiKey button[type=submit]');
+    await settle(() => grantOf('apiKey'), (g) => g?.isSet === true);
+    await settings.waitForSelector('#secret-apiKey button:has-text("Approve")');
+    check('Save alone stores the key and asks Chrome for nothing', (await asked(settings)).length === 0 && (await grantOf('apiKey'))?.state === 'none', await asked(settings));
+    await settings.click('#secret-apiKey button:has-text("Approve")');
+    await settings.waitForSelector('#secret-apiKey :text("Saved · approved")');
   }
+  await enter('mapsKey', MAPS);
   check('both values are saved', (await grantOf('apiKey'))?.isSet === true && (await grantOf('mapsKey'))?.isSet === true);
-  const mapsBox = settings.locator('.trusted').nth(1);
-  check('the settings page says approving asks for the service\'s access', (await mapsBox.textContent() ?? '').includes(`access to ${ORIGIN}`));
-  await mapsBox.locator('button', { hasText: 'approve' }).click();
-  check('the query secret is approved', (await settle(() => grantOf('mapsKey'), (g) => g?.state === 'granted'))?.state === 'granted');
-  const reqs = await asked(settings);
-  check('approving asked Chrome for exactly the service', reqs.length === 1 && JSON.stringify(reqs[0]?.origins) === JSON.stringify([ACCESS]), reqs);
+  check('and both approved where they were entered', (await grantOf('apiKey'))?.state === 'granted' && (await grantOf('mapsKey'))?.state === 'granted');
+  const saveReqs = await asked(settings);
+  check('each Approve asked Chrome for exactly the service', saveReqs.length === 2 && saveReqs.every((r) => JSON.stringify(r.origins) === JSON.stringify([ACCESS])), saveReqs);
+  // Clear drops one value and leaves the other.
+  await settings.click('#secret-mapsKey button:has-text("Clear")');
+  await settle(() => grantOf('mapsKey'), (g) => g?.isSet === false);
+  check('Clear on one key drops its value', (await grantOf('mapsKey'))?.isSet === false);
+  check('and leaves the other key\'s value set', (await grantOf('apiKey'))?.isSet === true);
+  await settings.waitForSelector('#secret-mapsKey button:has-text("Set up")');
+  await enter('mapsKey', MAPS);
+  check('a cleared key can be entered again', (await grantOf('mapsKey'))?.isSet === true);
 
   console.log('the shims use it:');
   const page = await ctx.newPage();
@@ -357,10 +385,10 @@ async function main(): Promise<void> {
   console.log('revoke, deny, withdraw, remove:');
   {
     await settings.reload();
-    await settings.locator('.trusted').nth(0).locator('button', { hasText: 'revoke' }).click();
+    await settings.click('#secret-apiKey button:has-text("Revoke")');
     await settle(() => grantOf('apiKey'), (g) => g?.state === 'none');
     check('revoking one approval keeps the access the other still needs', await held());
-    await settings.locator('.trusted').nth(1).locator('button', { hasText: 'revoke' }).click();
+    await settings.click('#secret-mapsKey button:has-text("Revoke")');
     await settle(() => grantOf('mapsKey'), (g) => g?.state === 'none');
     check('revoking the last approval gives the service\'s access back', !(await settle(held, (v) => v === false)));
     // The revoke re-registers the vault shim (a new token): let it settle before the load.
@@ -371,11 +399,10 @@ async function main(): Promise<void> {
 
     const denied = await ctx.newPage();
     await recordRequests(denied, false);
-    await denied.goto(`chrome-extension://${extId}/settings.html?shim=${encodeURIComponent(ID)}`);
-    await denied.waitForSelector('.trusted button.primary');
-    await denied.locator('.trusted').nth(0).locator('button', { hasText: 'approve' }).click();
-    await denied.waitForSelector('.trusted .status.error');
-    check('a denied prompt says so', (await denied.locator('.trusted .status.error').first().textContent() ?? '').includes('was not granted'));
+    await denied.goto(shimUrl);
+    await denied.click('#secret-apiKey button:has-text("Approve")');
+    await denied.waitForSelector('#secret-apiKey [role=alert]');
+    check('a denied prompt says so', ((await denied.textContent('#secret-apiKey [role=alert]')) ?? '').includes('didn’t allow access'), await denied.textContent('#secret-apiKey [role=alert]'));
     check('and leaves the secret unapproved', (await grantOf('apiKey'))?.state === 'none');
     await denied.close();
     const review = (await grantOf('apiKey'))?.review ?? '';
@@ -386,9 +413,8 @@ async function main(): Promise<void> {
     const approveByClick = async (): Promise<Array<{ origins?: string[] }>> => {
       const p = await ctx.newPage();
       await recordRequests(p, null);
-      await p.goto(`chrome-extension://${extId}/settings.html?shim=${encodeURIComponent(ID)}`);
-      await p.waitForSelector('.trusted button.primary');
-      await p.locator('.trusted').nth(0).locator('button', { hasText: 'approve' }).click();
+      await p.goto(shimUrl);
+      await p.click('#secret-apiKey button:has-text("Approve")');
       await settle(() => grantOf('apiKey'), (g) => g?.state === 'granted');
       const req = await asked(p);
       await p.close();
@@ -396,23 +422,26 @@ async function main(): Promise<void> {
     };
     const req = await approveByClick();
     check('approving by a click asks Chrome again and, granted, approves', (await grantOf('apiKey'))?.state === 'granted' && await held(), req);
+    check('the click asked Chrome for exactly the service', req.length === 1 && JSON.stringify(req[0]?.origins) === JSON.stringify([ACCESS]), req);
     const removed = await ask<{ ok: boolean }>({ type: 'shims.uninstall', id: ID }, 'popup.html');
     check('removing the shim', removed.ok === true);
     check('gives back the access its grants owned', !(await settle(held, (v) => v === false)));
     check('the other shim\'s own sites stay held', await worker.evaluate(() => chrome.permissions.contains({ origins: ['*://127.0.0.1/*'] })));
 
-    // Installed again, approved in the install click: then the user takes the access away.
-    const inst = await ctx.newPage();
-    await inst.goto(`chrome-extension://${extId}/install.html`);
-    await inst.setInputFiles('#file', vaultFile);
-    await inst.waitForSelector('#review:not([hidden]) h2');
-    await inst.locator('.secret input[type=checkbox]').nth(0).check();
-    await inst.click('#review button.primary');
-    await inst.waitForSelector('#result:not([hidden]) h2', { timeout: 15000 });
-    await inst.close();
+    // Installed again, approved where its key is entered: then the user takes the access away.
+    await installAll(vaultFile);
     const ID2 = (await ask<{ shims: Array<{ id: string; name: string }> }>({ type: 'shims.list' }, 'popup.html')).shims.find((x) => x.name === 'Vault service')?.id ?? '';
     const grant2 = async () => (await ask<Grants>({ type: 'grants.list', id: ID2 })).grants.find((g) => g.key === 'apiKey');
-    check('installed again with the approval', (await grant2())?.state === 'granted' && await held());
+    check('installed again, nothing approved yet', (await grant2())?.state === 'none');
+    const again = await ctx.newPage();
+    await again.goto(`chrome-extension://${extId}/settings.html#shim/${encodeURIComponent(ID2)}`);
+    await again.click('#secret-apiKey button:has-text("Set up")');
+    await again.fill('#secret-apiKey-value', SECRET);
+    await again.click('#secret-apiKey button:has-text("Save")');
+    await again.click('#secret-apiKey button:has-text("Approve")');
+    await settle(grant2, (g) => g?.state === 'granted');
+    await again.close();
+    check('approved where it was entered', (await grant2())?.state === 'granted' && await held());
     check('the user withdrawing the access on chrome://extensions answers ok', (await siteAccess('remove')) === 'ok');
     check('drops the grant', (await settle(grant2, (g) => g?.state === 'none'))?.state === 'none');
     await sleep(1500);

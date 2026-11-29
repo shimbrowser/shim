@@ -1,0 +1,164 @@
+/* Shim's design tokens, copied from the Shim browser with its comments left out
+ * (they describe the browser's own code). Keep in step with the browser's. */
+:root {
+
+  --shell: #FFFFFF;
+  --pearl: #F4F2F5;
+  --pearl-deep: #E9E6EC;
+  --ink: #241E2E;
+  --ink-soft: #565064;
+  --line: rgba(36, 30, 46, 0.1);
+  --line-soft: rgba(36, 30, 46, 0.06);
+  --mint: #67C9B0;
+  --clay: #B84A3E;
+  --halo: rgba(166, 198, 238, 0.16);
+
+  --irid-pink: #F4C0D2;
+  --irid-peach: #F3D8A8;
+  --irid-celery: #CFE0A0;
+  --irid-mint: #95DAC6;
+  --irid-peri: #A6C6EE;
+  --irid-lilac: #C9B4E8;
+
+  --skin: radial-gradient(54% 50% at 34% 30%, rgba(255, 255, 255, 0.95), rgba(255, 255, 255, 0) 56%),
+    radial-gradient(46% 46% at 52% 52%, rgba(255, 255, 255, 0.42), rgba(255, 255, 255, 0) 64%),
+    conic-gradient(from var(--ang) at 50% 48%, var(--irid-pink), var(--irid-peach) 16%, var(--irid-celery) 33%, var(--irid-mint) 50%, var(--irid-peri) 66%, var(--irid-lilac) 83%, var(--irid-pink) 100%);
+
+  --irid-rule: linear-gradient(90deg, #E9A8C0, #E7C77F, #B4D07C, #67C9B0, #82ABE4, #B79BE0, #E9A8C0);
+
+  --irid-wash: radial-gradient(60% 70% at 50% 0%, rgba(149, 218, 198, 0.16), rgba(166, 198, 238, 0.13) 38%, rgba(244, 192, 210, 0.12) 62%, transparent 78%);
+
+  --ink-rgb: 36, 30, 46;
+  --accent-rgb: 36, 30, 46;
+  --shadow-rgb: 36, 30, 46;
+  --scrim-rgb: 26, 20, 48;
+
+  --surface: var(--shell);
+  --surface-raised: var(--shell);
+  --surface-sunken: var(--pearl);
+
+  --text: var(--ink);
+  --text-soft: var(--ink-soft);
+  --text-faint: #6E687B;
+
+  --accent: var(--ink);
+  --accent-deep: #4A4259;
+  --accent-soft: rgba(36, 30, 46, 0.06);
+
+  --on-accent: #FFFFFF;
+
+  --accent-line: var(--ink);
+
+  --chrome-strip: var(--pearl);
+  --chrome-tab: var(--pearl-deep);
+  --chrome-tab-hover: #EEECF0;
+  --chrome-bar: var(--shell);
+
+  --chrome-field: var(--pearl);
+
+  --border: var(--line);
+  --border-soft: var(--line-soft);
+  --border-strong: rgba(36, 30, 46, 0.48);
+
+  --highlight: var(--halo);
+  --highlight-soft: rgba(166, 198, 238, 0.08);
+  --highlight-deep: #2F5C96;
+
+  --match: #FDE68A;
+  --match-text: #241E2E;
+  --success: var(--mint);
+  --success-soft: rgba(103, 201, 176, 0.16);
+  --success-deep: #1D6E59;
+  --danger: var(--clay);
+  --danger-soft: rgba(184, 74, 62, 0.1);
+
+  --badge-danger: #B55A50;
+  --badge-success: #3B7F6A;
+  --on-badge: #FFFFFF;
+
+  --knob: #FFFFFF;
+  --switch-on: #2F9A7E;
+
+  --oct-on-light: block;
+  --oct-on-dark: none;
+
+  --ui: 'IBM Plex Sans', system-ui, 'Segoe UI', Roboto, sans-serif;
+  --mono: 'IBM Plex Mono', ui-monospace, Menlo, Consolas, monospace;
+  --display: var(--ui);
+  --serif: var(--ui);
+
+  --fs-2xs: 10px;  --lh-2xs: 1.2;
+  --fs-xs: 11px;   --lh-xs: 1.4;
+  --fs-sm: 12px;   --lh-sm: 1.45;
+  --fs-md: 13px;   --lh-md: 1.5;
+  --fs-lg: 15px;   --lh-lg: 1.4;
+  --fs-xl: 18px;   --lh-xl: 1.3;
+
+  --hover-fill: rgba(36, 30, 46, 0.07);
+
+  --focus-glow: 0 0 0 3px rgba(36, 30, 46, 0.1);
+  --focus-outline: 2px solid var(--accent);
+
+  --r-xs: 4px;
+  --r-sm: 6px;
+  --r-md: 10px;
+  --r-lg: 14px;
+  --r-xl: 24px;
+  --r-full: 9999px;
+
+  --shadow-soft: 0 1px 2px rgba(var(--shadow-rgb), 0.08);
+  --shadow-popover: 0 8px 24px -6px rgba(var(--shadow-rgb), 0.14), 0 1px 3px rgba(var(--shadow-rgb), 0.06);
+  --shadow-float: 0 16px 40px -12px rgba(var(--shadow-rgb), 0.18), 0 2px 6px rgba(var(--shadow-rgb), 0.05);
+  --shadow-panel: 0 1px 0 rgba(var(--shadow-rgb), 0.04), 0 12px 32px -12px rgba(var(--shadow-rgb), 0.16);
+}
+
+@property --ang {
+  syntax: '<angle>';
+  inherits: false;
+  initial-value: 0deg;
+}
+
+:root[data-window-mode="incognito"] {
+  color-scheme: dark;
+  --surface: #211C26 !important;
+  --surface-raised: #2C2633 !important;
+  --surface-sunken: #1A1620 !important;
+  --highlight: #33301C !important;
+  --highlight-soft: #272616 !important;
+  --highlight-deep: #E2C079 !important;
+  --text: #ECE6F0 !important;
+  --text-soft: #B0A7B8 !important;
+  --text-faint: #948BA4 !important;
+  --accent: #B79CE0 !important;
+  --accent-deep: #9A7FC7 !important;
+  --accent-soft: rgba(183, 156, 224, 0.18) !important;
+  --accent-rgb: 183, 156, 224 !important;
+  --on-accent: #211C26 !important;
+  --accent-line: #9A7FC7 !important;
+  --focus-glow: 0 0 0 3px rgba(183, 156, 224, 0.24) !important;
+  --border: rgba(236, 230, 240, 0.14) !important;
+  --border-soft: rgba(236, 230, 240, 0.07) !important;
+  --border-strong: rgba(236, 230, 240, 0.4) !important;
+  --hover-fill: rgba(236, 230, 240, 0.09) !important;
+  --chrome-strip: #18141C !important;
+  --chrome-tab: #231E29 !important;
+  --chrome-tab-hover: #2C2633 !important;
+  --chrome-bar: #2C2633 !important;
+  --chrome-field: #1A1620 !important;
+  --success: #9DBE9A !important;
+  --success-soft: rgba(157, 190, 154, 0.18) !important;
+  --success-deep: #A7CDA3 !important;
+  --danger: #E0786A !important;
+  --danger-soft: rgba(224, 120, 106, 0.18) !important;
+  --switch-on: #2F9A7E !important;
+  --ink-rgb: 236, 230, 240 !important;
+  --shadow-rgb: 0, 0, 0 !important;
+  --scrim-rgb: 0, 0, 0 !important;
+  --shadow-soft: 0 1px 2px rgba(0, 0, 0, 0.3) !important;
+  --shadow-popover: 0 8px 24px -6px rgba(0, 0, 0, 0.5), 0 1px 3px rgba(0, 0, 0, 0.3) !important;
+  --shadow-float: 0 16px 40px -12px rgba(0, 0, 0, 0.6), 0 2px 6px rgba(0, 0, 0, 0.3) !important;
+  --shadow-panel: 0 1px 0 rgba(0, 0, 0, 0.3), 0 12px 32px -12px rgba(0, 0, 0, 0.6) !important;
+  --irid-wash: radial-gradient(60% 70% at 50% 0%, rgba(149, 218, 198, 0.12), rgba(166, 198, 238, 0.1) 38%, rgba(244, 192, 210, 0.08) 62%, transparent 78%) !important;
+  --oct-on-light: none !important;
+  --oct-on-dark: block !important;
+}

@@ -58,6 +58,28 @@ async function main(): Promise<void> {
   await store.putShim({ ...shim('a', 2), name: 'Renamed' });
   check('put replaces', (await store.getShim('a'))?.name === 'Renamed' && (await store.listShims()).length === 3);
 
+
+  console.log('reorder:');
+  {
+    const order = async (): Promise<string> => (await store.listShims()).map((x) => x.id).join();
+    const before = (await store.listShims()).map((x) => x.id);
+    const [first, second, third] = before;
+    if (first && second && third) {
+      const ranksBefore = (await store.listShims()).map((x) => x.rank).join();
+      check('two shims swap places, the rest stay put', await store.reorder([second, first]) && (await order()) === [second, first, ...before.slice(2)].join(), await order());
+      check('among the ranks they already held', (await store.listShims()).map((x) => x.rank).join() === ranksBefore);
+      check('three at once, top first', await store.reorder([third, first, second]) && (await order()).startsWith([third, first, second].join()), await order());
+      const kept = await order();
+      check('an unknown id writes nothing', !(await store.reorder([first, 'nope'])) && (await order()) === kept, await order());
+      const { rank: _n, ...n } = shim('after-reorder', 0);
+      void _n;
+      const rank = await store.addShim(n);
+      check('the next install still lands one past the highest', rank === Math.max(...(await store.listShims()).filter((x) => x.id !== 'after-reorder').map((x) => x.rank)) + 1, String(rank));
+      await store.deleteShim('after-reorder');
+      check('back to the start', await store.reorder(before) && (await order()) === before.join(), await order());
+    } else check('three shims to reorder', false, before.join());
+  }
+
   console.log('user data:');
   const scope = { shimId: 'a', origin: 'https://example.com' };
   const other = { shimId: 'a', origin: 'https://other.example.com' };

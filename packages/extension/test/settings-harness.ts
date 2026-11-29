@@ -13,7 +13,7 @@
 //     absent for a shim without settings, and carrying no value.
 
 import {
-  valuesForHandler, valueForHandler, settingsPageFields, needsSetup, checkSettingValue, settingsKey, settingsFields, settingsTransport, fromSettingsTransport, selectValue,
+  valuesForHandler, valueForHandler, settingsPageFields, needsSetup, setupNeed, checkSettingValue, settingsKey, settingsFields, settingsTransport, fromSettingsTransport, selectValue,
 } from '../src/settings';
 
 let failures = 0;
@@ -132,6 +132,15 @@ console.log('secrets read as presence only:');
   check('a plain row under a secret key is never read', valuesForHandler(S, { apiKey: 'leaked-plain-row' }, none).apiKey === undefined);
   check('the transport carries presence too', fromSettingsTransport(JSON.parse(JSON.stringify(settingsTransport(S, {}, set)))).apiKey === true);
   check('a required secret needs setup until set', needsSetup(S, {}, none) && !needsSetup(S, {}, set));
+  check('a missing required secret is a key to set up', setupNeed(S, {}, none) === 'key');
+  check('…and nothing once it is set', setupNeed(S, {}, set) === null);
+  const plain = { settings: [{ key: 'team', type: 'text', label: 'Team', required: true }] };
+  check('a missing required plain field is settings to set up', setupNeed(plain, {}) === 'settings' && needsSetup(plain, {}));
+  check('…and nothing once it has a value', setupNeed(plain, { team: 'x' }) === null && !needsSetup(plain, { team: 'x' }));
+  const both = { settings: [...S.settings, { key: 'team', type: 'text', label: 'Team', required: true }] };
+  check('a missing key wins over a missing setting', setupNeed(both, {}, none) === 'key');
+  check('needsSetup agrees with setupNeed', [[S, none], [S, set]].every(([d, m]) => needsSetup(d as typeof S, {}, m as Map<string, number>) === (setupNeed(d as typeof S, {}, m as Map<string, number>) !== null)));
+  check('no declaration needs nothing', setupNeed({}, {}) === null);
   check('the page shows whether it is set, never a value', settingsPageFields(S, {}, set)[0]?.isSet === true && settingsPageFields(S, {}, set)[0]?.value === null);
   const k1 = settingsKey(S, {}, set);
   check('the digest moves when a secret is set or replaced (its revision, never its value)', settingsKey(S, {}, none) !== k1 && settingsKey(S, {}, new Map([['apiKey', 2000]])) !== k1);

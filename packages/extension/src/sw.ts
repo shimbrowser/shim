@@ -1,6 +1,6 @@
 // The service worker: owns the store, registers one script per enabled shim
 // for exactly its hosts, and answers the page runtime, the popup and the
-// install page. It holds no key and runs no model; a session host and the
+// settings page. It holds no key and runs no model; a session host and the
 // bridge arrive in later phases.
 //
 // Two modes (capabilities.ts). Full mode, while the user allows user
@@ -39,14 +39,14 @@ import { matchPatternsForHosts } from './match-patterns';
 import { senderContext, allowedFrom, VAULT_MESSAGES, type SenderContext } from './sender';
 import {
   isToWorker, isFromRuntime, splitAuth, vaultMessageProblem, RUNTIME_PORT, STALE_TOKEN, type ToWorker, type ToRuntime, type FromRuntime, type WorkerAnswer, type BundledShim,
-  type ShimSummary, type ReviewItem, type VaultView,
+  type ShimSummary, type RemovingShim, type ReviewItem, type VaultView, type SessionView, REMOVE_UNDO_MS,
 } from './messages';
 import { declaresSecret, VAULT_SCRIPT_PREFIX, type VaultCandidate, type VaultUserScriptRegistration } from './vault';
 import { reconcileVault, principalForToken, emptyVaultState, VAULT_STATE_KEY, type VaultState } from './vault-sync';
 import { SHIM_FILE_FORMAT } from '@shimbrowser/core/shim-folder';
 import { openPageHost, type ExtensionPageHost, type SessionStorage, type SessionStorageScope, type SessionHandlerApi, type NudgeOutcome } from './page-host';
 import { createSessions, committedDownNote, type ExtensionSessionTarget, type SyncOutcome, type PageScope } from './sessions';
-import { settingsPageFields, valueForHandler, settingsTransport, checkSettingValue, settingsKey, settingsFields, needsSetup, type SecretPresence } from './settings';
+import { settingsPageFields, valueForHandler, settingsTransport, checkSettingValue, settingsKey, settingsFields, setupNeed, type SecretPresence } from './settings';
 import { VaultKeeper, LOCK_AFTER_KEY, VAULT_SESSION_KEY, type SecretRow } from './vault-keeper';
 import { openVaultStore, type VaultStore } from './vault-store';
 import { CredentialLeases, LEASE_KEY } from './credential-lease';
@@ -62,6 +62,7 @@ import { createConsentGate, type ConsentAnswer, type PendingConsent } from './at
 import { routeControlRequest, type ControlDeps, type TabInfo, type AttachRequest } from './control';
 import { BACKSTOP_MINUTES, createBridgePort, type PortLike } from './bridge-port';
 import { createAttachWindow } from './attach-window';
+import { heldTabInfo, heldTabs, tabInfoOf } from './held-tabs';
 import type { PageRuntimeEvent, PageConsoleMessage, PreviewRule, ScreenshotOptions, LoadWaitOptions, PageInputCommand, PageWorld } from '@shimbrowser/core/page-host';
 
 /**
@@ -97,6 +98,7 @@ function withEpoch(db: ShimStore): ShimStore {
       return gone;
     }),
     setEnabled: bracket(db.setEnabled.bind(db)),
+    reorder: bracket(db.reorder.bind(db)),
     reviseSpec: bracket(db.reviseSpec.bind(db)),
     amendSpec: bracket(db.amendSpec.bind(db)),
   };
@@ -257,7 +259,8 @@ const vault = new VaultKeeper({
   setLockAfterMs: async (ms) => (await store()).prefs.set(LOCK_AFTER_KEY, ms),
   now: () => Date.now(),
   schedule: (at) => {
-    if (at === null) void chrome.alarms.clear(VAULT_ALARM).catch(() => undefined);
+    // No time limit (locked only when Chrome quits): no alarm.
+    if (at === null || !Number.isFinite(at)) void chrome.alarms.clear(VAULT_ALARM).catch(() => undefined);
     else void chrome.alarms.create(VAULT_ALARM, { when: Math.max(at, Date.now() + 1000) }).catch(() => undefined);
   },
 });
@@ -341,18 +344,26 @@ async function accessHeld(pattern: string): Promise<boolean> {
  * grant's origin) that no remaining shim's sites and no remaining grant
  * still need (credential-access.ts).
  */
-async function releaseUnusedAccess(patterns: readonly string[]): Promise<void> {
-  if (!patterns.length) return;
+async function releaseUnusedAccess(patterns: readonly string[]): Promise<boolean> {
+  if (!patterns.length) return true;
   const release = accessToRelease(patterns, await (await store()).listShims(), await (await vaultStore()).grants.list());
   // One at a time, only what is held: one pattern the user already revoked
   // must not keep the others.
+  let allGone = true;
   for (const pattern of release) {
     try {
       if (await accessHeld(pattern)) await chrome.permissions.remove({ origins: [pattern] });
     } catch {
-      // Already gone: nothing to release.
+      // Already gone, or Chrome refused: checked below.
+    }
+    // Gone only when Chrome says so: a check that fails counts as still held.
+    try {
+      if (await chrome.permissions.contains({ origins: [pattern] })) allGone = false;
+    } catch {
+      allGone = false;
     }
   }
+  return allGone;
 }
 
 /**
@@ -392,7 +403,9 @@ async function currentGrants(): Promise<VaultView['grants']> {
     const digest = manifestDigest(shim.spec, shim.handlers);
     for (const f of fields) {
       if (grantState(await vdb.grants.get(shim.id, f.key), f.use, digest) !== 'granted') continue;
-      out.push({ shimId: shim.id, shimName: shim.name, label: f.label, description: describeCredentialUse(f.use) });
+      let host = f.use.origin;
+      try { host = new URL(f.use.origin).host; } catch { /* the origin as declared */ }
+      out.push({ shimId: shim.id, shimName: shim.name, key: f.key, label: f.label, description: describeCredentialUse(f.use), host });
     }
   }
   return out;
@@ -1050,7 +1063,7 @@ function specVersion(spec: { version?: unknown }): number {
   return typeof spec.version === 'number' && Number.isFinite(spec.version) ? spec.version : 1;
 }
 
-async function summary(db: ShimStore, shim: InstalledShim): Promise<ShimSummary> {
+async function summary(db: ShimStore, shim: InstalledShim, vaultLocked: boolean): Promise<ShimSummary> {
   const ruleIds = new Set((shim.spec.rules ?? []).map((r) => r.id));
   const review: ReviewItem[] = (await db.ruleState.listForShim(shim.id))
     .filter((r) => r.quarantine && ruleIds.has(r.ruleId))
@@ -1067,10 +1080,164 @@ async function summary(db: ShimStore, shim: InstalledShim): Promise<ShimSummary>
     needsFullMode: !fitsMode(shim) || (isVaultShim(shim) && modeNow !== 'full'),
     version: specVersion(shim.spec),
     review,
+    ...(typeof shim.spec.description === 'string' && shim.spec.description.trim() ? { description: shim.spec.description.trim() } : {}),
+    ...(typeof shim.spec.intent === 'string' && shim.spec.intent.trim() ? { intent: shim.spec.intent.trim() } : {}),
     settingsCount: settingsFields(shim.spec).length,
-    needsSetup: needsSetup(shim.spec, await db.settings.get(shim.id), await secretPresenceFor(shim)),
+    waitingForVault: vaultLocked && isVaultShim(shim) && shim.enabled,
+    ...(await (async () => {
+      const need = setupNeed(shim.spec, await db.settings.get(shim.id), await secretPresenceFor(shim));
+      return { needsSetup: need !== null, setupNeed: need };
+    })()),
     ...(isVaultShim(shim) ? { vault: { overlapping: vaultState?.refused[shim.id] ?? null } } : {}),
   };
+}
+
+// --- removing a shim ---------------------------------------------------------------
+//
+// The popup's Remove takes effect at once (the shim stops and leaves the
+// lists) and is final once the undo window passes. What is pending lives in
+// local storage, so a worker that idles out, or a browser that quits, inside
+// the window still finishes it on its next start.
+
+const REMOVE_ALARM = 'finish-removals';
+const PENDING_REMOVALS_KEY = 'pendingRemovals';
+/**
+ * `finalizing`: past its Undo and being deleted; kept until the deletion is
+ * done, so an interrupted one is finished on the next start. `release`: the
+ * site access it held, written before its rows go, so a restart between the
+ * deletion and the release still gives the access back.
+ */
+type PendingRemovals = Record<string, { at: number; wasEnabled: boolean; finalizing?: true; release?: string[] }>;
+
+async function pendingRemovals(): Promise<PendingRemovals> {
+  try {
+    const got = (await chrome.storage.local.get(PENDING_REMOVALS_KEY))[PENDING_REMOVALS_KEY];
+    if (typeof got !== 'object' || got === null) return {};
+    const out: PendingRemovals = {};
+    for (const [id, v] of Object.entries(got as Record<string, unknown>)) {
+      const r = v as { at?: unknown; wasEnabled?: unknown } | null;
+      if (!r || typeof r.at !== 'number' || typeof r.wasEnabled !== 'boolean') continue;
+      const extra = r as { finalizing?: unknown; release?: unknown };
+      out[id] = {
+        at: r.at, wasEnabled: r.wasEnabled,
+        ...(extra.finalizing === true ? { finalizing: true as const } : {}),
+        ...(Array.isArray(extra.release) ? { release: extra.release.filter((p): p is string => typeof p === 'string') } : {}),
+      };
+    }
+    return out;
+  } catch {
+    return {};
+  }
+}
+
+// Every change to the list is a read, a change and a write: one at a time, so
+// two removals close together (or a removal beside the finishing pass) never
+// write over each other's entry.
+let removalsChain: Promise<unknown> = Promise.resolve();
+function changeRemovals<T>(change: (pending: PendingRemovals) => T): Promise<T> {
+  const next = removalsChain.then(async () => {
+    const pending = await pendingRemovals();
+    const out = change(pending);
+    await chrome.storage.local.set({ [PENDING_REMOVALS_KEY]: pending });
+    return out;
+  });
+  removalsChain = next.catch(() => undefined);
+  return next;
+}
+
+/** Takes `id` off the list; answers the entry it had, if any. */
+const takeRemoval = (id: string): Promise<PendingRemovals[string] | undefined> => changeRemovals((pending) => {
+  const entry = pending[id];
+  delete pending[id];
+  return entry;
+});
+
+/** Undo: takes `id` off the list unless its deletion has begun. */
+const undoRemoval = (id: string): Promise<PendingRemovals[string] | undefined> => changeRemovals((pending) => {
+  const entry = pending[id];
+  if (!entry || entry.finalizing) return undefined;
+  delete pending[id];
+  return entry;
+});
+
+/** Deletes a shim and everything it holds, and gives back the site access only it needed; false when some of that access is still held. */
+async function uninstall(db: ShimStore, shim: InstalledShim): Promise<boolean> {
+  await sessions.preempt(shim.id);
+  const grantPatterns = [...grantAccessPatterns(await (await vaultStore()).grants.listForShim(shim.id))];
+  await db.deleteShim(shim.id);
+  await syncRegistrations();
+  // Open pages tear the shim down while its hosts are still ours; the
+  // release comes after, with the access its grants owned.
+  await refreshOpenTabs(patternsFor(shim));
+  return releaseUnusedAccess([...patternsFor(shim), ...grantPatterns]);
+}
+
+/** Every removal whose undo window has passed, made final. */
+async function finishRemovals(): Promise<void> {
+  // The due entries are marked first, so an Undo arriving meanwhile is refused;
+  // each comes off the list only once its deletion is done, so one interrupted
+  // (Chrome quit, a failure) is finished on a later pass.
+  const due = await changeRemovals((pending) => {
+    const ids = Object.entries(pending).filter(([, r]) => r.finalizing || Date.now() - r.at >= REMOVE_UNDO_MS).map(([id]) => id);
+    for (const id of ids) {
+      const entry = pending[id];
+      if (entry) pending[id] = { ...entry, finalizing: true };
+    }
+    return ids;
+  });
+  if (due.length) {
+    const db = await store();
+    for (const id of due) {
+      try {
+        const shim = await db.getShim(id);
+        if (shim) {
+          const release = [...patternsFor(shim), ...grantAccessPatterns(await (await vaultStore()).grants.listForShim(shim.id))];
+          await changeRemovals((pending) => { const entry = pending[id]; if (entry) pending[id] = { ...entry, release }; });
+          // Access Chrome didn't give back keeps the entry, for the next pass.
+          if (!(await uninstall(db, shim))) continue;
+        } else {
+          // Deleted on an earlier pass that stopped before giving its access back.
+          const entry = (await pendingRemovals())[id];
+          if (entry?.release?.length && !(await releaseUnusedAccess(entry.release))) continue;
+        }
+        await takeRemoval(id);
+      } catch (err) {
+        console.error('[shim] a removal could not finish; it is tried again', err instanceof Error ? err.message : String(err));
+      }
+    }
+  }
+  if (Object.keys(await pendingRemovals()).length) void chrome.alarms.create(REMOVE_ALARM, { when: Date.now() + REMOVE_UNDO_MS }).catch(() => undefined);
+}
+
+chrome.alarms.onAlarm.addListener((alarm) => {
+  if (alarm.name === REMOVE_ALARM) void finishRemovals().catch((err: unknown) => console.error('finishing removals', err));
+});
+void finishRemovals().catch(() => undefined);
+
+// --- the sessions as the popup and settings show them --------------------------------
+
+/** Which tab each session's shim is being worked on in, by shim id, while its page is open. */
+const sessionTabs = new Map<string, { tabId: number; hostname: string; at: number }>();
+
+async function sessionViews(db: ShimStore): Promise<SessionView[]> {
+  const out: SessionView[] = [];
+  for (const info of sessions.registry.list()) {
+    if (info.kind !== 'shim' || info.state !== 'open') continue;
+    const shim = await db.getShim(info.artifactId);
+    const tab = sessionTabs.get(info.artifactId);
+    out.push({
+      sessionId: info.sessionId,
+      agent: info.agent,
+      intent: info.intent,
+      shimId: info.artifactId,
+      shimName: shim?.name ?? 'A shim',
+      created: shim?.sessionDraft !== undefined,
+      tabId: tab?.tabId ?? null,
+      hostname: tab?.hostname ?? null,
+      startedAt: tab?.at ?? null,
+    });
+  }
+  return out;
 }
 
 // --- what the engine reports -------------------------------------------------------
@@ -1159,10 +1326,16 @@ async function ingestEvent(db: ShimStore, shim: InstalledShim, page: { hostname:
   }
 }
 
-/** The `.shim` file a shim exports as: its spec as it stands, its handlers, its saved data, and the envelope's other fields. */
-async function exportFile(db: ShimStore, shim: InstalledShim): Promise<string> {
-  const userData = await db.userData.listForShim(shim.id);
-  const file: Record<string, unknown> = { ...shim.envelope, format: SHIM_FILE_FORMAT, name: shim.name, spec: shim.spec, handlers: shim.handlers };
+/**
+ * The `.shim` file a shim exports as: its spec as it stands, its handlers and
+ * the envelope's other fields. Its saved data and its authoring history (the
+ * exchange that made it) come only when asked for: both can hold the person's
+ * own content.
+ */
+async function exportFile(db: ShimStore, shim: InstalledShim, withData: boolean): Promise<string> {
+  const userData = withData ? await db.userData.listForShim(shim.id) : [];
+  const { authoringHistory, ...envelope } = shim.envelope;
+  const file: Record<string, unknown> = { ...envelope, ...(withData && authoringHistory !== undefined ? { authoringHistory } : {}), format: SHIM_FILE_FORMAT, name: shim.name, spec: shim.spec, handlers: shim.handlers };
   if (userData.length) file.userData = userData;
   return JSON.stringify(file, null, 2);
 }
@@ -1314,18 +1487,33 @@ async function handle(msg: ToWorker, from: SenderContext, world: RuntimeWorld, p
         return { ok: true };
       });
     }
+    // The pages ask for the mode when the person may just have changed it on
+    // chrome://extensions (the toggle fires no event): measure it again first.
     case 'mode':
+      await reconcileMode();
       return { ok: true, mode: modeNow, vault: vaultOn() };
     case 'shims.list': {
-      const shims = await db.listShims();
+      await reconcileMode();
+      const removing = await pendingRemovals();
+      const all = await db.listShims();
+      const shims = all.filter((shim) => !removing[shim.id]);
+      const vaultLocked = vaultOn() && (await vault.status()).state === 'locked';
       const summaries: ShimSummary[] = [];
-      for (const shim of shims) summaries.push(await summary(db, shim));
-      return { ok: true, mode: modeNow, shims: summaries };
+      for (const shim of shims) summaries.push(await summary(db, shim, vaultLocked));
+      // Every removal Undo can still reach, so any page (a reopened popup
+      // too) offers it for as long as the worker keeps it.
+      const now = Date.now();
+      const undoable: RemovingShim[] = all.flatMap((shim) => {
+        const entry = removing[shim.id];
+        if (!entry || entry.finalizing || entry.at + REMOVE_UNDO_MS <= now) return [];
+        return [{ id: shim.id, name: shim.name, hosts: [...(shim.spec.match?.hosts ?? [])], vault: isVaultShim(shim), until: entry.at + REMOVE_UNDO_MS }];
+      });
+      return { ok: true, mode: modeNow, shims: summaries, removing: undoable };
     }
     case 'shims.export': {
       const shim = await db.getShim(msg.id);
       if (!shim) return { ok: false, error: 'No such shim.' };
-      return { ok: true, file: await exportFile(db, shim), fileName: fileNameFor(shim.name) };
+      return { ok: true, file: await exportFile(db, shim, msg.withData === true), fileName: fileNameFor(shim.name) };
     }
     case 'shims.versions': {
       const shim = await db.getShim(msg.id);
@@ -1394,17 +1582,54 @@ async function handle(msg: ToWorker, from: SenderContext, world: RuntimeWorld, p
       await refreshOpenTabs(patternsFor(shim));
       return { ok: true };
     }
+    case 'shims.reorder': {
+      const ids = msg.ids;
+      if (!Array.isArray(ids) || ids.length < 2 || ids.length > 1000 || !ids.every((id) => typeof id === 'string') || new Set(ids).size !== ids.length) {
+        return { ok: false, error: 'A reorder names two or more shims, each once.' };
+      }
+      const moved = (await Promise.all(ids.map((id) => db.getShim(id)))).filter((x): x is InstalledShim => x !== null);
+      if (!(await db.reorder(ids))) return { ok: false, error: 'One of those shims is gone. Open the list again.' };
+      // The open pages take the new priorities: a shim whose priority moved boots again.
+      await syncRegistrations();
+      await refreshOpenTabs([...new Set(moved.flatMap((x) => patternsFor(x)))]);
+      return { ok: true };
+    }
     case 'shims.uninstall': {
       const shim = await db.getShim(msg.id);
       if (!shim) return { ok: false, error: 'No such shim.' };
+      await uninstall(db, shim);
+      await takeRemoval(shim.id);
+      return { ok: true };
+    }
+    case 'shims.remove': {
+      const shim = await db.getShim(msg.id);
+      if (!shim) return { ok: false, error: 'No such shim.' };
       await sessions.preempt(msg.id);
-      const grantPatterns = [...grantAccessPatterns(await (await vaultStore()).grants.listForShim(shim.id))];
-      await db.deleteShim(msg.id);
-      await syncRegistrations();
-      // Open pages tear the shim down while its hosts are still ours; the
-      // release comes after, with the access its grants owned.
-      await refreshOpenTabs(patternsFor(shim));
-      await releaseUnusedAccess([...patternsFor(shim), ...grantPatterns]);
+      const added = await changeRemovals((pending) => {
+        if (pending[shim.id]) return false;
+        pending[shim.id] = { at: Date.now(), wasEnabled: shim.enabled };
+        return true;
+      });
+      if (added) {
+        if (shim.enabled) {
+          await db.setEnabled(shim.id, false);
+          await syncRegistrations();
+          await refreshOpenTabs(patternsFor(shim));
+        }
+      }
+      void chrome.alarms.create(REMOVE_ALARM, { when: Date.now() + REMOVE_UNDO_MS + 1000 }).catch(() => undefined);
+      return { ok: true };
+    }
+    case 'shims.undoRemove': {
+      const pending = await undoRemoval(msg.id);
+      const shim = await db.getShim(msg.id);
+      if (!pending || !shim) return { ok: false, error: 'It was already removed.' };
+      if (pending.wasEnabled) {
+        await db.setEnabled(shim.id, true);
+        if (isVaultShim(shim)) requestVaultRotation([shim.id]);
+        await syncRegistrations();
+        await refreshOpenTabs(patternsFor(shim));
+      }
       return { ok: true };
     }
     case 'install.commit': {
@@ -1443,7 +1668,20 @@ async function handle(msg: ToWorker, from: SenderContext, world: RuntimeWorld, p
       return unapproved.length ? { ok: true, id, unapproved } : { ok: true, id };
     }
     case 'bridge.status':
-      return { ok: true, bridge: { enabled: await bridgeEnabled(), connected: bridgePort.connected(), error: bridgePort.lastError(), sessions: sessions.registry.list().length } };
+      await rememberedReady;
+      return { ok: true, bridge: { enabled: await bridgeEnabled(), connected: bridgePort.connected(), error: bridgePort.lastError(), sessions: sessions.registry.list().length, allowedSites: consent.remembered().sort() } };
+    case 'bridge.forget':
+      await rememberedReady;
+      consent.forget(msg.scope);
+      return { ok: true };
+    case 'sessions.list':
+      return { ok: true, sessions: await sessionViews(db) };
+    case 'sessions.stop': {
+      const info = sessions.registry.get(msg.sessionId);
+      if (!info) return { ok: false, error: 'That session already ended.' };
+      const ended = await sessions.registry.end(msg.sessionId, 'stopped');
+      return ended.ok ? { ok: true } : { ok: false, error: ended.detail ?? ended.error };
+    }
     case 'bridge.setEnabled':
       await setBridgeEnabled(msg.enabled);
       return { ok: true };
@@ -2053,7 +2291,7 @@ const rememberedReady = (async () => {
 // The attach card is a small window of the extension's own page (attach-window.ts).
 const CARD_WINDOW_KEY = 'attachCardWindow';
 const attachWindow = createAttachWindow({
-  open: async () => (await chrome.windows.create({ url: chrome.runtime.getURL('attach.html'), type: 'popup', width: 460, height: 440, focused: true }))?.id ?? null,
+  open: async () => (await chrome.windows.create({ url: chrome.runtime.getURL('attach.html'), type: 'popup', width: 440, height: 560, focused: true }))?.id ?? null,
   check: (id) => chrome.windows.get(id),
   close: (id) => chrome.windows.remove(id),
   load: async () => (await chrome.storage.session.get(CARD_WINDOW_KEY))[CARD_WINDOW_KEY],
@@ -2071,13 +2309,9 @@ consent.onChange((pending) => {
 
 const hostPattern = (hostname: string, port: string): string => `*://${hostname}${port ? `:${port}` : ''}/*`;
 
-function tabInfoOf(tab: chrome.tabs.Tab): TabInfo | null {
-  if (tab.id === undefined || typeof tab.url !== 'string') return null;
-  let u: URL;
-  try { u = new URL(tab.url); } catch { return null; }
-  if (u.protocol !== 'http:' && u.protocol !== 'https:') return null;
-  return { tabId: tab.id, windowId: tab.windowId, url: tab.url, title: tab.title ?? '', active: tab.active };
-}
+
+/** The lasting-grant check the agent's tab list goes through (held-tabs.ts). */
+const holdsForGood = (origins: string[]): Promise<boolean> => chrome.permissions.contains({ origins });
 
 // The origin patterns a session on `tab` needs for its shim: the shim's
 // own (an installed one) or the tab's host (a new one).
@@ -2088,7 +2322,8 @@ async function patternsNeeded(req: AttachRequest, tab: TabInfo): Promise<{ patte
   // host for every port; its match.hosts keeps the port (createShim).
   if (req.create !== null) return { patterns: [hostPattern(u.hostname, '')], shim: null };
   const shim = await db.getShim(req.artifactId);
-  if (!shim) return { patterns: [], shim: null, error: 'unknown-artifact', detail: `no shim "${req.artifactId}" is installed` };
+  // A removal waiting on its Undo is gone as far as an agent is concerned.
+  if (!shim || (await pendingRemovals())[shim.id]) return { patterns: [], shim: null, error: 'unknown-artifact', detail: `no shim "${req.artifactId}" is installed` };
   if (!hostMatches(shim.spec.match?.hosts, u.hostname, u.port || undefined)) {
     return { patterns: [], shim, error: 'invalid-target', detail: `"${shim.name}" does not run on ${u.host}` };
   }
@@ -2142,19 +2377,18 @@ const controlDeps: ControlDeps = {
     app: 'shim-for-chrome', host: 'chrome-extension', version: SHIM_EXTENSION_VERSION, enabled: true, mode: modeNow,
     sessions: sessions.registry.list().map((x) => ({ sessionId: x.sessionId, shimId: x.artifactId, revision: x.revision, state: x.state })),
   }),
-  async tabs() {
-    const all = await chrome.tabs.query({});
-    return all.map(tabInfoOf).filter((t): t is TabInfo => t !== null);
-  },
+  tabs: async () => heldTabs(await chrome.tabs.query({}), holdsForGood),
   async tab(tabId) {
-    try { return tabInfoOf(await chrome.tabs.get(tabId)); } catch { return null; }
+    try { return await heldTabInfo(await chrome.tabs.get(tabId), holdsForGood); } catch { return null; }
   },
   async shimsOn(tab) {
     const db = await store();
     let u: URL;
     try { u = new URL(tab.url); } catch { return []; }
     const out: Array<{ id: string; name: string; enabled: boolean; connect: 'asks' | 'allowed' }> = [];
+    const removing = await pendingRemovals();
     for (const shim of await db.listShims()) {
+      if (removing[shim.id]) continue;
       if (!hostMatches(shim.spec.match?.hosts, u.hostname, u.port || undefined)) continue;
       out.push({ id: shim.id, name: shim.name, enabled: shim.enabled, connect: consent.isRemembered(u.hostname) ? 'allowed' : 'asks' });
     }
@@ -2226,7 +2460,7 @@ const controlDeps: ControlDeps = {
   async targetFor(tab, artifactId) {
     const db = await store();
     const shim = await db.getShim(artifactId);
-    if (!shim) return { ok: false, error: 'unknown-artifact', detail: `no shim "${artifactId}"` };
+    if (!shim || (await pendingRemovals())[shim.id]) return { ok: false, error: 'unknown-artifact', detail: `no shim "${artifactId}"` };
     if (hostOnTab(tab.tabId)) return { ok: false, error: 'artifact-busy', detail: 'a session already holds this tab' };
     const worldId = crypto.randomUUID();
     const host = await leasedPageHost(tab.tabId, { worldId });
@@ -2235,10 +2469,12 @@ const controlDeps: ControlDeps = {
     openHosts.set(id, entry);
     // The host over (Chrome's bar, the tab gone): its session ends at once.
     entry.offs.push(host.onClosed(() => {
+      if (sessionTabs.get(artifactId)?.tabId === tab.tabId) sessionTabs.delete(artifactId);
       const s = sessions.registry.sessionFor('shim', artifactId);
       if (s) void sessions.registry.end(s.sessionId, 'ended');
     }));
     const u = new URL(tab.url);
+    sessionTabs.set(artifactId, { tabId: tab.tabId, hostname: u.hostname, at: Date.now() });
     const page = { hostname: u.hostname, port: u.port };
     // A page-limited shim is judged on the URL the tab's document loaded at,
     // as its runtime was (the address bar follows in-page navigation). When

@@ -24,12 +24,13 @@ Chrome 135 or later (or another Chromium-based browser on Chromium 135 or later:
 5. **Allow user scripts.** On the extension's card, click **Details** and turn on **Allow user
    scripts** (Chrome 138 and later; on Chrome 135 to 137, Developer mode alone does this).
    Shims with script handlers need it. Without it, the extension runs only declarative rules
-   (hide, restyle, inject and the like), refuses to install a shim that has handlers, and its
-   popup says how to turn them on.
-6. **Install a shim.** Click the toolbar icon, then **install a .shim file**, and choose one
-   (a `.shim` file is a shim exported from the Shim browser or saved by Claude Code). The page
-   lists what the shim does and the sites it runs on. Install it, and Chrome asks for access
-   to exactly those sites: allow it. The shim now runs on those sites, including in tabs
+   (hide, restyle, inject and the like), refuses to add a shim that has handlers, and its
+   settings page (**User scripts**) walks you through turning them on.
+6. **Add a shim.** Click the toolbar icon, then **+** › **Add a .shim file…** (or drop the file
+   on the settings page). A `.shim` file is a shim exported from the Shim browser or saved by
+   Claude Code. The page shows what the shim can do: the sites it runs on, whether it runs
+   code, what it calls and which keys it sends where. Add it, and Chrome asks for access to
+   exactly those sites: allow it. The shim now runs on those sites, including in tabs
    already open.
 
 Chrome may warn about extensions in developer mode when it starts. That warning is about
@@ -37,9 +38,9 @@ every unpacked extension: keep Shim for Chrome enabled.
 
 ### A shim's settings
 
-A shim can ask for settings (a name, a choice, a number). Its card in the popup then has a
-**settings** button, and says **needs setup** while a required one has no value. Values stay
-in this browser and are never part of an export.
+A shim can ask for settings (a name, a choice, a number). They're on its page in the
+settings page (the popup's **⋯** › **Settings**), and its row says **needs setup** while a
+required one has no value. Values stay in this browser and are never part of an export.
 
 ### Secrets (API keys, tokens)
 
@@ -48,17 +49,21 @@ exact `https://` address) and one header or web-address parameter. The extension
 the value in its own encrypted vault and adds it to that request itself. The shim's
 code never sees the value; it learns only whether one is set.
 
-1. **Install the shim.** The review lists each secret: where it goes, in which header or
-   parameter, and in what format. You can approve sending it right there, or later.
-2. **Set up the vault.** Open the shim's settings from the popup and choose a passphrase
-   only you know. Shim for Chrome never asks for it on a website, only in its own popup
-   or settings page.
-3. **Enter the value and approve it.** Approving asks Chrome for access to that one
-   service, so the extension can read its answers. No shim runs there because of it,
-   and the access goes back when you revoke the last approval that needs it.
+1. **Add the shim.** The review lists each key: where it goes, in which header or
+   parameter, and in what format. Adding approves nothing; with **Set up the API key right
+   after adding** checked, it takes you to the shim's page to do that.
+2. **Set up the vault.** On the shim's page, **Set up** takes you to **Secrets vault**, where
+   you choose a passphrase only you know. Shim for Chrome never asks for it on a website,
+   only in its own popup or settings page.
+3. **Enter the key, then approve it.** Back on the shim's page, **Set up** takes the value
+   and **Save** keeps it, encrypted. **Approve** is a second click: it asks Chrome for access
+   to that one service, so the extension can read its answers. No shim runs there because of it, and the access goes
+   back when you revoke the last approval that needs it.
 
 The vault unlocks for at most 12 hours, or less if you choose a shorter idle time, and
-locks whenever Chrome or the extension restarts. Unlock it again from the popup. While it
+locks whenever Chrome or the extension restarts. You can instead choose to keep it unlocked
+until Chrome quits. Unlock it again from the popup, which
+asks when a shim on the tab is waiting for it. While it
 is locked, or while a Claude Code session is working on the tab, the shim's keyed
 requests are refused. If the shim's code changes, its approval pauses until you approve
 again.
@@ -85,10 +90,13 @@ version of the installed shim.
    This writes a native messaging host manifest for every Chromium-based browser it finds,
    allowing only Shim for Chrome's ID, and the small wrapper script it runs. `shim extension
    status` checks it.
-3. In the extension's popup, turn on **let coding agents author here**. It says *connected*.
+3. In the popup's **⚙** menu (or **Coding agents** on the settings page), turn on **Coding
+   agents**. It says *Connected*.
 
-Each session Claude opens waits on an attach card first: who is asking, for which shim and
-site. Nothing runs on the tab until you allow it. While a session holds a tab, Chrome shows a
+Each session Claude opens waits on a request window first: who is asking, for which shim and
+site, and what it wants to do. Nothing runs on the tab until you allow it. While a session
+works on a tab, the popup says so there, with **Stop**; **Coding agents** lists every open
+session and the sites you allowed until Chrome restarts. While a session holds a tab, Chrome shows a
 bar saying that Shim for Chrome is debugging the browser (the session's previews and
 screenshots use Chrome's debugger API). The bar goes away when the session ends. Turning the
 setting off ends every session at once.
@@ -103,7 +111,9 @@ too.
 ### Remove
 
 Remove it on `chrome://extensions`. That deletes every installed shim, its settings and
-saved data; export the shims you want to keep from the popup first. The bridge's files stay
+saved data; export the shims you want to keep first (**⋯** › **Export with data and history**,
+which keeps what they saved and how they were made). Settings and keys aren't exported:
+enter them again after reinstalling. The bridge's files stay
 until you delete them (`shim extension status` shows where they are).
 
 ## Permissions
@@ -120,7 +130,9 @@ time.
 | `webNavigation` | Notices page loads, to re-check whether user scripts are allowed and to wait for a tab Claude opened to finish loading. |
 | `debugger` | Only during a Claude Code session, only on that session's tab: previews, screenshots and the page tools. Chrome shows its bar while it's attached. |
 | `nativeMessaging` | Talks to Claude Code through the bridge you register, only while **let coding agents author here** is on. |
-| `alarms` | Locks the secrets vault on time (after the idle window you choose, and 12 hours at most). |
+| `alarms` | Locks the secrets vault on time (after the idle window you choose, and 12 hours at most, unless you chose to keep it unlocked until Chrome quits), and finishes a removal once its Undo has passed. |
+| `activeTab` | Lets the popup see the address of the tab you opened it on, so it can show that site's shims. Only while you use it; Chrome asks nothing for it. |
+| `favicon` | Shows a site's icon beside its shims, from Chrome's own icon cache. Chrome asks nothing for it. |
 
 It never asks for `tabs`, cookies, history or downloads. A shim's `api.fetch` sends no
 cookies, can't reach your local network, and reads directly only the shim's own sites;
@@ -130,14 +142,14 @@ anywhere else a site must allow cross-origin reads.
 
 Beta. What works today:
 
-- Install a `.shim` file from the popup. Installing asks Chrome for access to exactly
-  the sites the shim names, and nothing else.
+- Add a `.shim` file from the popup or the settings page. Adding asks Chrome for access to
+  exactly the sites the shim names, and nothing else.
 - Declarative rules run on every matching page: `hide`, `restyle`, `reorder`, `reshape`,
   `remove`, `inject-element`, `inject-html`, plus the shim's own stylesheet.
 - With user scripts allowed (full mode, below), rules with handlers run too: `script`
   and `replace-root`, with `api.storage`, `api.settings`, `api.fetch` and `api.cleanup`.
   Handlers compile in Chrome's user-script world, so a site's own CSP cannot block them.
-- A shim that declares settings gets a settings page, opened from the popup, and its
+- A shim that declares settings shows them on its page in the settings page, and its
   handlers read the values with `api.settings`. Saving a value re-runs the shim on the
   pages already open. Values stay in this browser and never travel with an export.
 - Secrets that declare where they are sent (`use`) live in a passphrase vault and are
@@ -152,23 +164,24 @@ Beta. What works today:
   refused before its body is read. The extension cannot resolve DNS, so a name that
   resolves to a private address is not refused here as it is in the Shim browser; its
   response is readable only on the shim's own sites, which it runs on anyway.
-- Enable, disable and remove shims from the popup; changes reach the pages already open,
-  no reload. Removing a shim releases the site access it asked for.
+- Turn shims on and off from the popup or the settings page; changes reach the pages
+  already open, no reload. Remove is immediate, with Undo for a few seconds, and then
+  releases the site access the shim asked for.
 - When a site changes, the engine's deterministic rebase ladder runs in the page and the
   extension keeps the result: a healed anchor becomes a new version of the shim (every
-  earlier version is restorable from the popup), a rule the ladder could not re-find is
-  held for review and shown in the popup, never silently re-pointed. Repair means
-  exporting the `.shim` file and fixing it in the Shim browser or with Claude Code.
+  earlier version is restorable from its History), a rule the ladder could not re-find is
+  held for review and shown in the popup, never silently re-pointed. Repair means fixing
+  it in the Shim browser or with Claude Code: **Copy fix prompt** says what to repair.
 
 - The extension is a `PageHost` (`src/page-host.ts`): what an authoring session needs
   from one tab, over the Chrome DevTools Protocol through `chrome.debugger`. Previews,
   evaluate in the engine world and the page's, screenshots, trusted input, loads, runtime
   events and the engine's console lines, under the same conformance suite the Shim
   browser and the headless host run (below).
-- Claude Code can author on a real Chrome tab: the popup's "let coding agents author here"
-  connects the extension to `shim bridge`, a native messaging host that serves the Shim
-  browser's control endpoint over a socket, and each session the agent opens waits for
-  you on the attach card. Commits land as new versions of the installed shim (below).
+- Claude Code can author on a real Chrome tab: **Coding agents** connects the extension
+  to `shim bridge`, a native messaging host that serves the Shim browser's control
+  endpoint over a socket, and each session the agent opens waits for you on the request
+  window. Commits land as new versions of the installed shim (below).
 
 Not yet: the Chrome Web Store.
 
@@ -179,15 +192,16 @@ engine needs compiled handler functions, so rules with handlers run only in **fu
 mode**, where the engine runs in a user-script world whose CSP permits `eval`. Full mode
 is on while the user allows user scripts for the extension: the "Allow user scripts"
 toggle on the extension's card at `chrome://extensions` (Chrome 138 and later), or
-developer mode there (Chrome 135 to 137). The popup says which mode is on and opens that
-page. Without it, the extension runs in **declarative mode** and refuses a shim with
-handler rules at install, naming the toggle. Everything declarative works in both.
+developer mode there (Chrome 135 to 137). The settings page's **User scripts** says which
+mode is on and opens that page. Without it, the extension runs in **declarative mode** and
+refuses a shim with handler rules at install, naming the toggle. Everything declarative works in both.
 
 Flipping the toggle fires no event and reloads nothing, so the extension measures the
 mode again on every page load and every message, and re-syncs when it changed. Every
 installed shim is checked against the mode in force: one that needs full mode stops
 while user scripts are disallowed (on open pages too, at their next sync), stays
-installed, and shows "needs user scripts" in the popup until they are allowed again.
+installed, and shows "needs user scripts" in the popup and the settings page until they
+are allowed again.
 
 Each mode is one `PageHostCapabilities` constant (`EXTENSION_CAPABILITIES`,
 `EXTENSION_DECLARATIVE_CAPABILITIES`), and every install preflights against the one in
@@ -242,7 +256,7 @@ browser harnesses load that build. `dist/` is what a release zips, and
 
 ## Authoring through the bridge
 
-With the popup's "let coding agents author here" on, the service worker holds a native
+With **Coding agents** on, the service worker holds a native
 messaging port to `shim bridge` (`@shimbrowser/mcp`), which Chrome starts for it. The
 bridge listens on a Unix socket under Shim's user data directory (`bridge/chrome.sock`,
 0600 in a 0700 directory, a bearer token compared in constant time) and writes
@@ -317,7 +331,7 @@ the other).
 | `src/content.ts` | The page runtime: asks the worker for this host's shims and runs the engine. |
 | `src/store.ts` | IndexedDB: `shims`, `versions`, `user_data`, `rule_state`, `prefs`. |
 | `src/install.ts` | `prepareInstall`: parse, lint and preflight a `.shim` file. Pure. |
-| `src/prepare.ts` | The sandboxed page that runs `prepareInstall` for the install page. |
+| `src/prepare.ts` | The sandboxed page that runs `prepareInstall` for Add a shim. |
 | `src/compile.ts` | The full-mode handler compile, in the user-script world. |
 | `src/rebase.ts` | What the worker keeps of the engine's rebase ladder: anchors, versions, baselines, page memory, reviews. Pure. |
 | `src/arbitrate.ts` | Which of two runtimes on one page stays. Pure. |
@@ -329,7 +343,6 @@ the other).
 | `src/attach-consent.ts` | The attach-consent gate. Pure. |
 | `src/attach-window.ts` | The attach card's window, kept across worker restarts. Chrome's calls injected. |
 | `src/bridge-port.ts` | The native messaging port to `shim bridge`. |
-| `src/attach-page.ts` | The attach card. |
 | `src/capabilities.ts` | The three capability constants (two modes, the session) and the mode. |
 | `src/sender.ts` | Who may send what to the worker: its own pages, or the runtime on a site. Pure. |
 | `src/reconcile.ts` | What an open document stops and starts when the worker's answer changes. Pure. |
@@ -337,7 +350,8 @@ the other).
 | `test/extension-conformance-harness.ts` | The shared `PageHost` conformance suite against the extension's host. |
 | `test/extension-session-harness.ts` | A session beside an installed shim: holds, reboots, a rebased rule, the session ended from outside. |
 | `test/control-harness.ts`, `test/attach-consent-harness.ts` | The routes and the consent gate over fakes. |
-| `src/popup.ts`, `src/install-page.ts` | The popup and the install page. |
+| `src/popup/`, `src/settings/`, `src/attach/` | The pages (React): the toolbar popup, the settings page (every shim, a shim's page, Add a shim, the vault, coding agents, user scripts, About; its section is in the address, `settings/route.ts`), and the agent request window. |
+| `src/ui/` | What the pages share: copies of the Shim browser's tokens, Tailwind theme, fonts and UI primitives, the worker client, and `model.ts` (the status lines, site groups and wording, pure). `scripts/build.js` compiles the stylesheet. |
 | `.claude/skills/chrome-extensions/` | Google's Chrome extension authoring skill (`GoogleChrome/modern-web-guidance`, unmodified). Nested here so an agent loads it only while working in this package. Refresh it by rerunning the installer and copying the skill folder over. |
 
 ## License

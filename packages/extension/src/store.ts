@@ -39,9 +39,10 @@ export interface InstalledShim {
   installedAt: number;
   /**
    * The shim's place in the cascade: lower is higher up, and the top wins a
-   * cross-shim conflict. Assigned once at install (one past the highest
-   * live rank) and never shifted by another shim's install or removal, so
-   * a running document's priorities stay right whatever happens around it.
+   * cross-shim conflict. Assigned at install (one past the highest live
+   * rank) and never shifted by another shim's install or removal, so a
+   * running document's priorities stay right whatever happens around it;
+   * only the person's own reorder moves it.
    */
   rank: number;
   provenance: InstallProvenance;
@@ -146,6 +147,12 @@ export interface ShimStore {
    * the same rank (the index is unique besides). Answers the rank.
    */
   addShim(shim: Omit<InstalledShim, 'rank'>): Promise<number>;
+  /**
+   * Puts the named shims in the given order (top first) among the ranks
+   * they already hold, in one transaction, so every other shim keeps its
+   * place. False, with nothing written, when one of them isn't installed.
+   */
+  reorder(ids: readonly string[]): Promise<boolean>;
   /** Writes a shim as given (an update of an existing one; a new one goes through addShim). */
   putShim(shim: InstalledShim): Promise<void>;
   /** Removes the shim and, in the same transaction, its versions, user data, rule state and baselines. */
@@ -316,6 +323,23 @@ function bind(db: IDBDatabase): ShimStore {
       shims.add({ ...shim, rank });
       await completion(tx);
       return rank;
+    },
+    async reorder(ids) {
+      const tx = write(SHIMS);
+      const shims = tx.objectStore(SHIMS);
+      const found = await Promise.all(ids.map((id) => request(shims.get(id) as IDBRequest<InstalledShim | undefined>)));
+      const records = found.filter((r): r is InstalledShim => r !== undefined);
+      if (records.length !== ids.length) {
+        tx.abort();
+        return false;
+      }
+      const ranks = records.map((r) => r.rank).sort((a, b) => a - b);
+      // The rank index is unique: each moves through a rank no install ever
+      // mints (they start at 1) before taking its new one.
+      records.forEach((r, i) => { shims.put({ ...r, rank: -1 - i }); });
+      records.forEach((r, i) => { shims.put({ ...r, rank: ranks[i] ?? r.rank }); });
+      await completion(tx);
+      return true;
     },
     async getShim(id) {
       const shim = await request(read(SHIMS).objectStore(SHIMS).get(id) as IDBRequest<InstalledShim | undefined>);

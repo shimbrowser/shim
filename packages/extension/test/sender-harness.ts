@@ -51,6 +51,15 @@ check('content may read settings and fetch', allowedFrom('settings', content) &&
 check('content may never write or list a shim\'s settings', !allowedFrom('settings.set', content) && !allowedFrom('settings.clear', content) && !allowedFrom('settings.fields', content));
 check('the settings page may set, clear and list, never fetch as a handler', allowedFrom('settings.set', page) && allowedFrom('settings.clear', page) && allowedFrom('settings.fields', page) && !allowedFrom('fetch', page) && !allowedFrom('settings', page));
 
+console.log('the makeover\'s page messages:');
+for (const t of ['shims.remove', 'shims.undoRemove', 'bridge.forget', 'sessions.list', 'sessions.stop']) {
+  check(`${t} is a page message`, PAGE_MESSAGES.has(t));
+  check(`the popup may ${t}`, allowedFrom(t, page));
+  check(`the settings page may ${t}`, allowedFrom(t, { kind: 'page', path: 'settings.html' }));
+  check(`content may not ${t}`, !allowedFrom(t, content));
+  check(`unknown may not ${t}`, !allowedFrom(t, unknown));
+}
+
 console.log('the vault (settings page and popup only):');
 {
   const c = ctx({ id: ID, url: `${BASE}settings.html?id=x#y` });

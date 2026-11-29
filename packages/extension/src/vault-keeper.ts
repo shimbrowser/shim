@@ -21,7 +21,9 @@
 // at most 12 hours) renewed only by the user's own activity in the
 // extension's pages (touch), never by a shim using a secret. Both are
 // checked before every use and on every worker wake; an alarm only cleans up
-// on time.
+// on time. The one longer choice, LOCK_ON_QUIT, lifts both: the key then
+// lasts as long as chrome.storage.session does, until Chrome quits, or
+// until the person locks it.
 
 import {
   createVault, unwrapDataKey, rewrapVault, rotateVaultKey, sealSecret, openSecret, importDataKey, parseVaultRecord, passphraseProblem,
@@ -29,8 +31,10 @@ import {
 } from './vault-crypto';
 
 export const UNLOCK_MAX_MS = 12 * 60 * 60 * 1000;
-/** The idle windows a user may choose ("lock after"); the longest is the absolute expiry. */
-export const LOCK_AFTER_CHOICES: readonly number[] = Object.freeze([15 * 60 * 1000, 60 * 60 * 1000, 4 * 60 * 60 * 1000, UNLOCK_MAX_MS]);
+/** The "lock after" choice that keeps the vault unlocked until Chrome quits or it is locked by hand. */
+export const LOCK_ON_QUIT = 0;
+/** The idle windows a user may choose ("lock after"); the longest timed one is the absolute expiry. */
+export const LOCK_AFTER_CHOICES: readonly number[] = Object.freeze([15 * 60 * 1000, 60 * 60 * 1000, 4 * 60 * 60 * 1000, UNLOCK_MAX_MS, LOCK_ON_QUIT]);
 export const DEFAULT_LOCK_AFTER_MS = UNLOCK_MAX_MS;
 export const LOCK_AFTER_KEY = 'vault.lockAfterMs';
 export const VAULT_SESSION_KEY = 'vault.unlocked';
@@ -109,6 +113,7 @@ function parseSession(v: unknown): SessionRecord | null {
 }
 
 function deadline(s: SessionRecord): number {
+  if (s.idleMs === LOCK_ON_QUIT) return Number.POSITIVE_INFINITY;
   return Math.min(s.expiresAt, s.unlockedAt + UNLOCK_MAX_MS, s.lastActivity + Math.min(s.idleMs, UNLOCK_MAX_MS));
 }
 
@@ -203,7 +208,9 @@ export class VaultKeeper {
     const rec = await this.record();
     if (rec.status !== 'ok') return { state: rec.status, expiresAt: null, lockAfterMs };
     const u = await this.current();
-    return u ? { state: 'unlocked', expiresAt: deadline(u.session), lockAfterMs } : { state: 'locked', expiresAt: null, lockAfterMs };
+    if (!u) return { state: 'locked', expiresAt: null, lockAfterMs };
+    const until = deadline(u.session);
+    return { state: 'unlocked', expiresAt: Number.isFinite(until) ? until : null, lockAfterMs };
   }
 
   private async open(dataKey: DataKey, vaultId: string): Promise<Unlocked> {
