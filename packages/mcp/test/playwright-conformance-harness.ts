@@ -156,7 +156,12 @@ async function main(): Promise<void> {
       check('api.bridge.forwardRule does nothing', o.forward === 'nothing', o.forward);
       check('an `api.db &&` guard behaves as in the browser', o.guarded === 'skipped', o.guarded);
       const want = ['fetch', 'ai.complete', 'modules.invoke', 'settings.get', 'settings.getAll', 'db', 'storage.pack', 'storage.global', 'shared', 'bridge.forwardRule'];
-      const seen = new Set(events.filter((e) => e.kind === 'unsupported-api' && e.specId === ruleKey).map((e) => String(e.member)));
+      // The handler's attribute and its events travel separate paths (an
+      // evaluate answer, the host's event stream), so the events can land
+      // after the attribute: wait for the last one rather than read once.
+      const seenNow = (): Set<string> => new Set(events.filter((e) => e.kind === 'unsupported-api' && e.specId === ruleKey).map((e) => String(e.member)));
+      await until(() => (want.every((m) => seenNow().has(m)) ? true : null));
+      const seen = seenNow();
       const missing = want.filter((m) => !seen.has(m));
       check('every unsupported member recorded an unsupported-api event naming the preview', missing.length === 0, { missing, seen: [...seen] });
       host.removePreview(ruleKey);
