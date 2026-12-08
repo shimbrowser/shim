@@ -128,3 +128,23 @@ that caches nothing re-sends all its requests each time: Shim warns
 (`requestWarnings`, `references/compositions.md`) when one site gets more than 20 requests in a minute or answers
 like a rate limit (429, 503, or a 206 to a request that asked for no range). When you see
 one, stop previewing against that site for a while and cache before you go on.
+
+## Declaring the shape of your rows (`data`, op `set-data`)
+
+A shim's rows are private unless it declares their shape. Declare one when a composition
+the person grants this shim's data should read them: `"data": { "version": 1, "saved": {
+"fields": { "url": { "type": "string" }, "note": { "type": "string", "optional": true } } } }`.
+Field types: `string`, `number`, `boolean`, `list`, `object`. A row belongs to a collection by its
+key, `<collection>/<id>`, and its value is an object that fits the fields exactly: once the
+shape is declared, `api.storage.set` (or `api.storage.global.set` on a global shim) of such a key
+that does not fit rejects with the reason, so write rows in that shape from the start. Keys
+outside a declared collection stay private. A row already stored under a declared collection that fits the shape
+becomes readable to a granted composition as soon as the declaration lands; rows that do not fit
+are never shown to a reader.
+
+The shape is shared identity (on a global shim it covers every site) and other code depends on
+it, so change it only by raising `version`. Either add only optional fields or collections, or
+add `"migrate": { "saved": { "rename": { "link": "url" }, "defaults": { "note": "" }, "drop": ["old"] } }`
+for each collection you break; stored rows are rewritten with it, and a change that would leave
+a stored row not fitting is refused at preview and commit with the reason. Restoring an older
+version obeys the same rule. A session sees the shape but never another party's rows.

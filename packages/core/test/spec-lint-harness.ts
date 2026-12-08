@@ -50,6 +50,14 @@ res = lintSpec({ match: { hosts: ['a.com'], paths: null }, rules: hide });
 check('null paths are an error', res.errors.some((e) => /must be a list/.test(e)), JSON.stringify(res.errors));
 res = lintSpec({ global: true, match: { hosts: ['a.com'], paths: ['/x'] }, rules: [] });
 check('a global shim can\'t take paths', res.errors.some((e) => /global/.test(e)), JSON.stringify(res.errors));
+res = lintSpec({ global: true, autoMode: true, autoScope: { kind: 'news' }, match: { hosts: ['a.com'] }, rules: [] });
+check('a global shim can carry a kind scope', !res.errors.some((e) => /autoScope/.test(e)), JSON.stringify(res.errors));
+for (const bad of [{ kind: 'music' }, { kind: 'news', all: true }, 'news', [], null, {}]) {
+  res = lintSpec({ global: true, autoScope: bad, match: { hosts: ['a.com'] }, rules: [] });
+  check(`autoScope ${JSON.stringify(bad)} is refused`, res.errors.some((e) => /autoScope/.test(e)), JSON.stringify(res.errors));
+}
+res = lintSpec({ autoScope: { kind: 'news' }, match: { hosts: ['a.com'] }, rules: [] });
+check('a kind scope on a shim that is not global is refused', res.errors.some((e) => /autoScope.*global/.test(e)), JSON.stringify(res.errors));
 res = lintSpec({ match: { hosts: ['a.com'], paths: ['/x'] }, rules: [{ id: 'r', mutations: [{ kind: 'mount-route', handler: 'h', pattern: '/p', title: 'P' }], handlers: { h: 'function h(){}' } }] });
 check('a virtual route can\'t sit beside paths', res.errors.some((e) => /virtual route \(rule "r"\)/.test(e)), JSON.stringify(res.errors));
 res = lintSpec({ match: { hosts: ['a.com'], paths: [] }, rules: [{ id: 'r', mutations: [{ kind: 'mount-route', handler: 'h', pattern: '/p', title: 'P' }], handlers: { h: 'function h(){}' } }] });

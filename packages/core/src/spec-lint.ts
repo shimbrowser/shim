@@ -28,6 +28,7 @@
 // without `vm`.
 
 import { MAX_DESCRIPTION_CHARS, normalizeDescription } from './description';
+import { shimDataProblems } from './shim-data';
 import { referencesApiAi, apiDbConnectionNames, apiFetchCalls } from './capability-refs';
 import { declaredFetchHosts, fetchPatternsCovering, fetchPermissionProblem } from './fetch-declaration';
 import type { Spec, Rule, Mutation, AnchorSpec } from './types';
@@ -42,6 +43,7 @@ import { canonicalModuleSource, expressionToModule, handlerModuleProblem, withou
 import { ENGINE_MANAGED_ANCHOR_KEYS } from './managed-anchor';
 import { isRecord } from './is-record';
 import { compilePathScope } from './path-match';
+import { SITE_KINDS, parseAutoScope } from './site-kinds';
 import { compileRewrite, isBareHostname } from './redirect-rewrite';
 
 // A transform / wrap is kept by transformLiteral only if it evaluates to a
@@ -929,6 +931,17 @@ function lintSpec(spec: unknown, carriedHandlers?: unknown, options: LintOptions
     }
   }
 
+  // Auto mode's kind scope: exactly `{ kind }` with a kind the browser knows, and only on a global shim. A scope
+  // that doesn't parse would read as no scope, so it is refused here rather than widening where the shim adopts.
+  const autoScopeValue: unknown = s?.autoScope;
+  if (autoScopeValue !== undefined) {
+    if (parseAutoScope(autoScopeValue) === null) {
+      errors.push(`"autoScope" must be { "kind": ${SITE_KINDS.map((k) => `"${k}"`).join(' | ')} } — got ${shapeName(autoScopeValue)}`);
+    } else if (s?.global !== true) {
+      errors.push('"autoScope" is only for a global shim — it limits which sites auto mode adopts');
+    }
+  }
+
   // The one-line description (description.ts). Stored folded and capped, so
   // only a non-string is an error; a line that would be cut or folded warns,
   // since the list shows the stored form, not what was written.
@@ -954,6 +967,10 @@ function lintSpec(spec: unknown, carriedHandlers?: unknown, options: LintOptions
       if (problem) errors.push(`permissions: ${problem}`);
     }
   }
+
+  // The declared data shape (shim-data.ts): a malformed declaration would
+  // refuse the commit, so say so in the turn that wrote it.
+  for (const problem of shimDataProblems(s?.data)) errors.push(`data: ${problem}`);
 
   // Declared remote connections. Spec-level,
   // not per-rule — computed once, same as declaredKinds above.

@@ -42,6 +42,9 @@ export interface DeltaOp {
   // validated by shim-db/connections's validateConnectionsDecl at commit
   // time rather than typed structurally here.
   connections?: unknown;
+  // `set-data`: the whole `spec.data` declaration (shim-data.ts), replaced
+  // wholesale; absent clears it. Validated at lint and commit time.
+  data?: unknown;
   // Auto mode: raw function-expression source for a
   // shared handler. Carried by `set-shared-handler` (upsert into
   // `spec.sharedHandlers`); `edit-shared-handler` is resolved to a
@@ -62,7 +65,7 @@ export interface DeltaOp {
 
 // Apply a spec delta: rule ops (add-rule / remove-rule / update-rule) and the
 // replace-wholesale declaration ops (set-settings / set-permissions /
-// set-intent / set-description / set-storage / set-connections / set-match /
+// set-intent / set-description / set-storage / set-connections / set-data / set-match /
 // set-paths), plus the shared
 // code-space upserts. Returns a new spec; the input is never mutated.
 export function applyDelta(spec: Spec, ops: DeltaOp[] | undefined): Spec {
@@ -81,6 +84,8 @@ export function applyDelta(spec: Spec, ops: DeltaOp[] | undefined): Spec {
   let storageTouched = false;
   let connections = spec.connections;
   let connectionsTouched = false;
+  let data = spec.data;
+  let dataTouched = false;
   let match = spec.match;
   let matchTouched = false;
   for (const op of ops || []) {
@@ -149,6 +154,12 @@ export function applyDelta(spec: Spec, ops: DeltaOp[] | undefined): Spec {
       // declaration.
       connections = op.connections;
       connectionsTouched = true;
+    } else if (op.op === 'set-data') {
+      // Replace the whole data SHAPE declaration (shim-data.ts). Carried
+      // un-normalized: shimDataProblems rejects a malformed one at lint and
+      // commit, so a bad value fails loudly instead of being coerced.
+      data = op.data;
+      dataTouched = true;
     } else if (op.op === 'set-shared-handler') {
       // Upsert one entry in the shared code-space (auto mode, design
       // 2026-08-10). `source` is RAW function-expression source (like
@@ -212,6 +223,10 @@ export function applyDelta(spec: Spec, ops: DeltaOp[] | undefined): Spec {
   if (sharedHandlersTouched) next.sharedHandlers = sharedHandlers;
   if (storageTouched) next.storage = storage;
   if (connectionsTouched) next.connections = connections;
+  if (dataTouched) {
+    if (data === undefined || data === null) delete next.data;
+    else next.data = data;
+  }
   if (matchTouched) next.match = match;
   return next;
 }

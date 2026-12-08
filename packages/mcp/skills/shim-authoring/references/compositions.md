@@ -110,6 +110,12 @@ style.css
 - **`settings`**, **`permissions`**, **`storage`**, **`connections`** — the same
   declarations a shim makes (`references/api.md`, `references/databases.md`): settings fields (`text | secret | number | boolean
   | select`), `"permissions": ["ai"]`, local tables, remote databases.
+- **`shimData`** — `[{ "shim": "<the shim's name>", "access": "read" | "read-write" }]`: read (and
+  with `read-write` change) what another shim stores, through `api.shimData` below. `shim` is a
+  name, never an id; the person links it to a shim on their machine and allows each mode
+  separately on Shim's card, so declaring grants nothing. Ask for `read` unless a requirement
+  needs more. A session sees the shim's declared shape (collections, fields, version), never
+  its rows; a preview answers with example rows generated from that shape.
 - The mount (`compose://<mount>`) is not in the manifest: the user chooses it.
 
 ## `window.api`
@@ -120,6 +126,18 @@ render it. `api.storage` and `api.settings` resolve the bare value and **reject*
 refusal (an `Error` whose message is the code, such as `authoring-read-only`), so wrap them
 in `try` / `catch`.
 
+- **`api.shimData('<shim name>')`** — `list({ collection? })`, `get(key, { origin? })`,
+  `subscribe(cb)` (returns an unsubscribe function; `cb` gets what `list` resolves, now and after
+  each change), and with `read-write` `set(key, value, { origin? })` and `delete(key, { origin? })`.
+  Every call resolves `{ ok: true, value }` or `{ ok: false, error }` and never rejects. `list`
+  resolves `value: { rows, hidden }`, each row `{ origin, key, value, updatedAt }`; `hidden`
+  counts rows of a declared collection that do not fit its shape (never shown). An empty `rows`
+  is a shim with no rows yet. Errors tell the states apart: `denied` (not allowed, or allowed for
+  other code), `not-linked`, `shim-missing`, `no-shape` (the shim declares no data shape),
+  `refused: …` (a write that does not fit the shape, with the reason), `authoring-read-only`.
+  Keys are `<collection>/<id>`. A single-site shim keeps rows per site, so `set` and `delete` take
+  `origin` (`https://example.com`); a global shim keeps one set, so leave `origin` out. Render each
+  state: an empty state, "needs permission", "needs <shim>".
 - **`api.fetch(host, path, opts?)`** — `opts`: `method`, `headers`, `body`. Resolves
   `{ ok, status, text, error? }` (`JSON.parse(res.text)`). It is the page's only network:
   `fetch`, `XMLHttpRequest` and WebSockets don't exist, and the CSP blocks scripts, styles

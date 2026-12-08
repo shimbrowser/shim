@@ -145,6 +145,11 @@
       "types": "./dist/description.d.ts",
       "default": "./dist/description.js"
     },
+    "./shim-data": {
+      "shim-source": "./src/shim-data.ts",
+      "types": "./dist/shim-data.d.ts",
+      "default": "./dist/shim-data.js"
+    },
     "./intent": {
       "shim-source": "./src/intent.ts",
       "types": "./dist/intent.d.ts",
@@ -174,6 +179,11 @@
       "shim-source": "./src/managed-anchor.ts",
       "types": "./dist/managed-anchor.d.ts",
       "default": "./dist/managed-anchor.js"
+    },
+    "./site-kinds": {
+      "shim-source": "./src/site-kinds.ts",
+      "types": "./dist/site-kinds.d.ts",
+      "default": "./dist/site-kinds.js"
     },
     "./match-scope": {
       "shim-source": "./src/match-scope.ts",

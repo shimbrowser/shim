@@ -100,7 +100,7 @@ export interface WorkingCopyDiff {
 }
 
 // Declarations with a replace-wholesale op, in the order their ops go out.
-const DECLARATION_FIELDS = ['settings', 'permissions', 'intent', 'description', 'storage', 'connections'] as const;
+const DECLARATION_FIELDS = ['settings', 'permissions', 'intent', 'description', 'storage', 'connections', 'data'] as const;
 type DeclarationField = (typeof DECLARATION_FIELDS)[number];
 // Never in the folder, never compared: tool-managed or stamped at runtime.
 // (On a global shim `sharedHandlers` is compared, per name, by
@@ -256,6 +256,8 @@ function declarationOp(field: DeclarationField, value: unknown, problems: string
       return { op: 'set-storage', storage: value };
     case 'connections':
       return { op: 'set-connections', connections: value };
+    case 'data':
+      return { op: 'set-data', data: value };
   }
 }
 

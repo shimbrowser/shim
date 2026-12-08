@@ -91,3 +91,15 @@ preview again, then commit.
 **Paths aren't isolation.** Previews, `verify_across_pages`, forwarded iframe rules and a host
 redirect aren't limited by paths, and a shim's page code can still read whatever the page it runs
 on exposes. Don't rely on paths to keep a rule from running somewhere it would do harm.
+
+## Where a global shim adopts new sites
+
+A global shim may carry `autoMode` (set itself up on sites it has not been to) and `autoScope`
+(`{ "kind": "news" | "shopping" | "docs" }`, limiting that to sites of one kind). They are standing
+choices the person makes on a consent card in the browser, and each new site is a build on their key.
+Never write, change or remove either, and don't try to widen where the shim runs through a rule.
+A shim limited to a kind adopts only sites the browser knows to be of that kind, from a local list; a
+site that is not on it never matches. Lint refuses an `autoScope` that is not exactly `{ "kind": … }`
+with a known kind, or one on a shim that is not global. An export drops both, so a recipient chooses
+for themselves. A person can switch off one of the shim's sites in the sidebar; that site then runs
+nothing, whatever the shim says.

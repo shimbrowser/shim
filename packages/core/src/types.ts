@@ -162,6 +162,10 @@ export interface Spec {
   // the engine. Never carries a connection URL — that's main-only custody in
   // `shim_settings` (connections.ts), never on the spec.
   connections?: unknown;
+  // The declared shape of the rows this shim stores for others to read
+  // (shim-data.ts). Loose like `storage`: validated by shimDataProblems at
+  // lint and commit time, opaque to the engine.
+  data?: unknown;
   permissions?: string[];
   autoRepair?: boolean;
   // A distilled, human-readable statement of what this shim is for (Spec A).
@@ -176,6 +180,9 @@ export interface Spec {
   // Optional + back-compat: absent = a normal, single-host shim — `true`
   // is the sole discriminator, never inferred from other fields.
   global?: boolean;
+  // A global shim built from several chosen sites: held to what one implementation per site can carry.
+  // Optional + back-compat: absent = no extra limits.
+  severalSites?: boolean;
   // Auto mode: a per-host impl promoted to be the
   // shim's shared DEFAULT, applied on every host (the "runs everywhere"
   // opt-in). Optional + back-compat: absent = today's behavior — no
@@ -190,6 +197,10 @@ export interface Spec {
   // behavior — adoption stays manual (the "learn this site" prompt).
   // `true` is the sole discriminator, never inferred from other fields.
   autoMode?: boolean;
+  // Auto mode limited to one kind of site (news, shopping or docs): the shim adopts only hosts of that kind, and
+  // never a host with no known kind. Global-shim-only; meaningful only with `autoMode`. Absent = auto mode adopts
+  // any host. Set by the person's consent card, never authored.
+  autoScope?: { kind: 'news' | 'shopping' | 'docs' };
   bundleHash?: string;
   priority?: number;
   __cssPriority?: number;
