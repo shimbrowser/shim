@@ -4,7 +4,7 @@
 // is recorded and answered by a script.
 //
 // Covers: the static tool list (session tools, the page tools, the API map
-// tools, the data tools, then the composition tools — exactly core's
+// tools, the data tools, the composition tools, then the comment tools — exactly core's
 // session definitions); shim_status with and without Shim; opening a
 // session (the agent name from the MCP client, an existing shim or a new
 // one, refusing both or neither, a checkout into a folder); checkout writes
@@ -23,6 +23,7 @@
 //
 //   node out/packages/mcp/test/mcp-server-harness.js
 
+import { SESSION_COMMENT_TOOLS } from '@shimbrowser/core/comment-tools';
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
@@ -34,6 +35,7 @@ import { SESSION_API_MAP_TOOLS } from '@shimbrowser/core/api-map-tools';
 import { SESSION_DATA_TOOLS } from '@shimbrowser/core/data-tools';
 import { SESSION_COMPOSITION_TOOLS } from '@shimbrowser/core/composition-session-tools';
 import { COMPOSITION_MARKER } from '../src/folder';
+import { textBudgetChars } from '../src/results';
 import { createShimMcpServer, agentDisplayName, cardWaitMessage, clockLeft, type ShimMcpDeps } from '../src/server';
 import { CallToolResultSchema } from '@modelcontextprotocol/sdk/types.js';
 import { SESSION_TOOL_NAMES, SESSION_TOOLS } from '../src/contract';
@@ -117,10 +119,10 @@ async function main(): Promise<void> {
     const client = await connect(deps);
     const { tools } = await client.listTools();
     const names = tools.map((t) => t.name);
-    check('session tools first, then every page tool, the API map tools, the data tools, then the composition tools',
+    check('session tools first, then every page tool, the API map tools, the data tools, the composition tools, then the comment tools',
       JSON.stringify(names) === JSON.stringify([
         ...SESSION_TOOL_NAMES, ...Object.keys(SESSION_PAGE_TOOLS), ...Object.keys(SESSION_API_MAP_TOOLS),
-        ...Object.keys(SESSION_DATA_TOOLS), ...Object.keys(SESSION_COMPOSITION_TOOLS),
+        ...Object.keys(SESSION_DATA_TOOLS), ...Object.keys(SESSION_COMPOSITION_TOOLS), ...Object.keys(SESSION_COMMENT_TOOLS),
       ]), names.join(','));
     const queryDb = tools.find((t) => t.name === 'query_db');
     const { sessionId: queryDbSession, ...queryDbCore } = (queryDb?.inputSchema.properties ?? {}) as Record<string, unknown>;
@@ -303,6 +305,12 @@ async function main(): Promise<void> {
   await call(client, 'query_db', { sql: 'select count(*) from notes', sessionId: 'sess-1' });
   const dataReq = [...sent].reverse().find((s) => s.path === '/sessions/sess-1/call');
   check('a data tool forwards name and input to /call, sessionId stripped', JSON.stringify(dataReq?.body) === JSON.stringify({ name: 'query_db', input: { sql: 'select count(*) from notes' } }));
+  await call(client, 'read_comments', { status: 'open', maxChars: 999_999 });
+  const readReq = [...sent].reverse().find((s) => s.path === '/sessions/sess-1/call');
+  check('read_comments carries this server\'s output budget, not the agent\'s', JSON.stringify(readReq?.body) === JSON.stringify({ name: 'read_comments', input: { status: 'open', maxChars: textBudgetChars(25_000) } }), JSON.stringify(readReq?.body));
+  await call(client, 'reply_comment', { threadId: 't', text: 'hi' });
+  const replyReq = [...sent].reverse().find((s) => s.path === '/sessions/sess-1/call');
+  check('reply_comment forwards as it is', JSON.stringify(replyReq?.body) === JSON.stringify({ name: 'reply_comment', input: { threadId: 't', text: 'hi' } }));
   await call(client, 'inspect_storage', {});
   const inspectReq = [...sent].reverse().find((s) => s.path === '/sessions/sess-1/call');
   check('inspect_storage forwards too', JSON.stringify(inspectReq?.body) === JSON.stringify({ name: 'inspect_storage', input: {} }));

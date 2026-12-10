@@ -34,7 +34,9 @@
 // another engine instance sharing the document (another isolated world, with
 // its own registry) sees, so an `inline` output of one instance is never an
 // anchor for the other.
-const OWN_DOM_SELECTOR = '[data-shim-mounted],[data-shim="portal-root"],[data-shim="shadow-host"],[data-shim="route-host"],[data-shim-injected],[data-shim-output]';
+// `data-shim="comment-layer"` is the host of the browser's comment pins: never
+// page content, so no rule anchors to it or reads it.
+const OWN_DOM_SELECTOR = '[data-shim-mounted],[data-shim="portal-root"],[data-shim="shadow-host"],[data-shim="route-host"],[data-shim-injected],[data-shim-output],[data-shim="comment-layer"]';
 
 // O(1) per node: does this node ITSELF carry one of the engine's own-DOM
 // markers? (Ancestry is the caller's walk — anchor-change.ts walks to the top

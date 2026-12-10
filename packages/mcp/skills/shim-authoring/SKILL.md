@@ -486,7 +486,8 @@ preview goes wrong: a guessed field, `api` member or tool answer is refused or d
 | `references/network-and-modules.md` | a `redirect`, `rewrite-response` or `intercept` rule |
 | `references/site-data.md` | using the site's own API (the API map tools), or reading what a shim saved (`inspect_storage`, `query_db`, `read_sibling_shim`) |
 | `references/compositions.md` | any composition session |
-| `references/page-driving.md` | `interact_page` (your shim's own controls, scroll) or `navigate` in a shim session: what each may touch, refusals, what stops a batch; paywalls, one-time popups |
+| `references/page-driving.md` | `interact_page` or `navigate` in a shim session: what each may touch, refusals, what stops a batch; paywalls, popups |
 | `references/sites.md` | `match.hosts` or `match.paths` |
-| `references/headless.md` | a headless session: `shim_status` offers only headless, an open answers `mode: "headless"`, or the user wants a standalone `.shim` file |
+| `references/headless.md` | a headless session (an open answers `mode: "headless"`), or the user wants a standalone `.shim` file |
 | `references/hosts.md` | a `chrome` host in `shim_status`, a tab with `host`, `ambiguous-target` / `multiple-targets` |
+| `references/comments.md` | any Shim browser session (the person's comments) |

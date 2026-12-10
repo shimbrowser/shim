@@ -92,6 +92,11 @@ export function estimateTokens(block: McpContent): number {
 }
 
 /** The content, cut down to fit `maxTokens` (in order; later blocks give way first). */
+/** The most characters one text result can hold and pass fitToBudget uncut. */
+export function textBudgetChars(maxTokens: number): number {
+  return Math.floor(maxTokens * BUDGET_SHARE) * CHARS_PER_TOKEN;
+}
+
 export function fitToBudget(content: McpContent[], maxTokens: number): McpContent[] {
   let left = Math.floor(maxTokens * BUDGET_SHARE);
   const out: McpContent[] = [];

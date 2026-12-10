@@ -20,6 +20,7 @@ export const GUIDE_TOPICS = [
   'sites',
   'headless',
   'hosts',
+  'comments',
 ] as const;
 export type GuideTopic = (typeof GUIDE_TOPICS)[number];
 

@@ -47,6 +47,7 @@ import { isPageToolName } from '@shimbrowser/core/page-tools';
 import * as path from 'path';
 import { isApiMapToolName } from '@shimbrowser/core/api-map-tools';
 import { isDataToolName } from '@shimbrowser/core/data-tools';
+import { isCommentToolName } from '@shimbrowser/core/comment-tools';
 import { isCompositionSessionToolName } from '@shimbrowser/core/composition-session-tools';
 import { COMPOSITION_WIRE_LIMITS, SHIM_WIRE_LIMITS } from '@shimbrowser/core/working-copy-wire';
 import { GUIDE_TOPICS, guideText, isGuideTopic } from './guide';
@@ -58,7 +59,7 @@ import type { LaunchOutcome } from './launch';
 import {
   FolderError, readWorkingCopy, readCompositionWorkingCopy, writeCheckout, writeCompositionCheckout, checkoutKind, folderKind, type WorkingCopyKind,
 } from './folder';
-import { toMcpContent, fitToBudget, fitText, estimateTokens, type McpContent } from './results';
+import { toMcpContent, fitToBudget, fitText, estimateTokens, textBudgetChars, type McpContent } from './results';
 import { isRecord } from '@shimbrowser/core/is-record';
 
 export const SERVER_NAME = 'shim';
@@ -877,6 +878,9 @@ export function createShimMcpServer(deps: ShimMcpDeps): Server {
       else if (isPageToolName(name)) content = await pageTool(sessionId(input), name, input);
       else if (isApiMapToolName(name)) content = await apiMapTool(sessionId(input), name, input);
       else if (isDataToolName(name)) content = await pageTool(sessionId(input), name, input);
+      // read_comments is told this server's output budget, so Shim returns no more
+      // than fits uncut: it counts only what it returned as read.
+      else if (isCommentToolName(name)) content = await pageTool(sessionId(input), name, name === 'read_comments' && isRecord(input) ? { ...input, maxChars: textBudgetChars(deps.maxOutputTokens) } : input);
       else if (isCompositionSessionToolName(name)) content = await pageTool(sessionId(input), name, input);
       else return failureResult('unknown-tool', `no tool named "${name}"`, deps.maxOutputTokens);
       return { content: fitToBudget(content, deps.maxOutputTokens) };

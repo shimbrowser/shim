@@ -10,6 +10,7 @@
 import { SESSION_PAGE_TOOLS, PAGE_TOOL_NAMES, type ToolDefinition } from '@shimbrowser/core/page-tools';
 import { SESSION_API_MAP_TOOLS, API_MAP_TOOL_NAMES } from '@shimbrowser/core/api-map-tools';
 import { SESSION_DATA_TOOLS, DATA_TOOL_NAMES } from '@shimbrowser/core/data-tools';
+import { SESSION_COMMENT_TOOLS, COMMENT_TOOL_NAMES } from '@shimbrowser/core/comment-tools';
 import { SESSION_COMPOSITION_TOOLS, COMPOSITION_SESSION_TOOL_NAMES } from '@shimbrowser/core/composition-session-tools';
 import { GUIDE_TOPICS } from './guide';
 
@@ -198,7 +199,7 @@ export const SESSION_TOOLS: Record<SessionToolName, ToolDefinition> = {
     input_schema: {
       type: 'object',
       properties: {
-        topic: { type: 'string', enum: [...GUIDE_TOPICS], description: 'A reference file: handlers, api, databases, network-and-modules, site-data, compositions, page-driving, sites, headless or hosts. Omit for the main guide.' },
+        topic: { type: 'string', enum: [...GUIDE_TOPICS], description: 'A reference file: handlers, api, databases, network-and-modules, site-data, compositions, page-driving, sites, headless, hosts or comments. Omit for the main guide.' },
       },
     },
   },
@@ -215,7 +216,7 @@ function withSessionId(tool: ToolDefinition): ToolDefinition {
   };
 }
 
-/** Every tool, in registration order: session tools, page tools, the API map tools, the data tools, then the composition-only tools. */
+/** Every tool, in registration order: session tools, page tools, the API map tools, the data tools, the composition-only tools, then the comment tools. */
 export function staticTools(): ToolDefinition[] {
   return [
     ...SESSION_TOOL_NAMES.map((n) => SESSION_TOOLS[n]),
@@ -223,6 +224,7 @@ export function staticTools(): ToolDefinition[] {
     ...API_MAP_TOOL_NAMES.map((n) => withSessionId(SESSION_API_MAP_TOOLS[n])),
     ...DATA_TOOL_NAMES.map((n) => withSessionId(SESSION_DATA_TOOLS[n])),
     ...COMPOSITION_SESSION_TOOL_NAMES.map((n) => withSessionId(SESSION_COMPOSITION_TOOLS[n])),
+    ...COMMENT_TOOL_NAMES.map((n) => withSessionId(SESSION_COMMENT_TOOLS[n])),
   ];
 }
 
@@ -243,7 +245,8 @@ export const SERVER_INSTRUCTIONS =
   '(list_discovered_hosts, request_sources, search_discovered_api, inspect_endpoint, replay_endpoint) read ' +
   'what Shim recorded of it, per site the user grants. inspect_storage and query_db read what the work has ' +
   'saved, and read_sibling_shim a shim\'s pack siblings; a composition session also has probe_request, ' +
-  'read_calls and verify_mint. Read the authoring guide before the first session: the shim-authoring skill ' +
+  'read_calls and verify_mint. read_comments and reply_comment read and answer the comments the person pins ' +
+  'on the page while you hold the session. Read the authoring guide before the first session: the shim-authoring skill ' +
   'if your client loaded it, otherwise shim_guide. It documents both formats, every mutation kind, anchors, the ' +
   'runtime api and window.api.';
 

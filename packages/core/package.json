@@ -70,6 +70,11 @@
       "types": "./dist/component-id.d.ts",
       "default": "./dist/component-id.js"
     },
+    "./comment-tools": {
+      "shim-source": "./src/comment-tools.ts",
+      "types": "./dist/comment-tools.d.ts",
+      "default": "./dist/comment-tools.js"
+    },
     "./composition-session-tools": {
       "shim-source": "./src/composition-session-tools.ts",
       "types": "./dist/composition-session-tools.d.ts",
@@ -99,6 +104,11 @@
       "shim-source": "./src/deploy-id.ts",
       "types": "./dist/deploy-id.d.ts",
       "default": "./dist/deploy-id.js"
+    },
+    "./witness": {
+      "shim-source": "./src/witness.ts",
+      "types": "./dist/witness.d.ts",
+      "default": "./dist/witness.js"
     },
     "./engine": {
       "shim-source": "./src/engine.ts",

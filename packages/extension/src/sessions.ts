@@ -34,6 +34,7 @@ import { preflightSpec } from '@shimbrowser/core/capability-preflight';
 import { settingsSchemaProblems } from '@shimbrowser/core/settings-schema';
 import { isApiMapToolName } from '@shimbrowser/core/api-map-tools';
 import { isDataToolName } from '@shimbrowser/core/data-tools';
+import { isCommentToolName } from '@shimbrowser/core/comment-tools';
 import { isCompositionSessionToolName } from '@shimbrowser/core/composition-session-tools';
 import type { DeltaOp } from '@shimbrowser/core/spec-delta';
 import type { ExtensionPageHost, NudgeOutcome } from './page-host';
@@ -413,7 +414,7 @@ export function createSessions(deps: SessionsDeps): Sessions {
           if (name === 'interact_page') {
             return JSON.stringify({ error: REQUIRES_SHIM_BROWSER, detail: 'interact_page is not available in Shim for Chrome yet: drive the page in the Shim browser, or ask the user to click' });
           }
-          if (isApiMapToolName(name) || isDataToolName(name) || isCompositionSessionToolName(name)) {
+          if (isApiMapToolName(name) || isDataToolName(name) || isCompositionSessionToolName(name) || isCommentToolName(name)) {
             return JSON.stringify({ error: REQUIRES_SHIM_BROWSER, detail: `${name} needs the Shim browser` });
           }
       return backend.call(handle, name, input, signal);
