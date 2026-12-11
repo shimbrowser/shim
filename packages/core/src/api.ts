@@ -46,7 +46,8 @@ export interface HostApiMembers {
 }
 
 // The per-mount `cleanup` the engine layers on top of the host's api
-// (apply-rule.ts / route-rule.ts build it with `Object.create(api)`).
+// (apply-rule.ts / route-rule.ts build it with `Object.create(api)`). A fn
+// registered after its mount ended runs at once (mount-cleanups.ts).
 export interface MountCleanup {
   cleanup(fn: () => void): void;
 }

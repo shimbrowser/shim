@@ -49,7 +49,24 @@ call. Destructive DDL waits on the user's approval. Errors to handle: `not-decla
 `approval-required`, `denied`, `classification: …`, `rejected: …`, `sqlite: …`,
 `bad-params: …`. A call takes at most 100 bound parameters (`bad-params: more than 100
 params`), so a multi-row `INSERT … VALUES (?, ?, ?), (…)` has to be split into batches
-(20 rows of 4 columns is 80). **`api.db` is absent while previewing**: your preview shows the
+(20 rows of 4 columns is 80).
+**Live reads** — `const stop = api.db.subscribe(sql, params, cb)` calls `cb` with what
+`query` would resolve, soon after the call and again each time a write changes the
+answer; use it instead of re-querying on a timer. A subscription made in a handler stops
+with its mount, so `stop()` is rarely needed. A supabase chain ends in `.subscribe(cb)`
+instead of being awaited, and is checked every few seconds. Updates come within about a
+second of a change only on a hosted Supabase project (`*.supabase.co`) with the table in
+its Realtime publication (Database → Publications → `supabase_realtime`, or `alter
+publication supabase_realtime add table <table>;`); a self-hosted Supabase is always
+checked every few seconds. The callback looks the same either way. A named SQL connection answers
+`live-unsupported`. Reads only, at most 1,000 rows / 256 KB (`truncated: true` past it),
+and at most 8 per page per shim (`live-cap: …`). An ending error (`denied`,
+`approval-required`, `live-unsupported`, `classification: …`, `live-cap: …`) is `cb`'s last call;
+`not-configured` waits for the connection (a Supabase connection saved in an older version
+of Shim starts serving subscriptions after its first successful read or connection test,
+or after it is saved again). A hidden tab reads nothing until shown. `cb`
+must be a function, or the call throws.
+**`api.db` is absent while previewing**: your preview shows the
 handler's `api.db &&` fallback. After `shim_commit` the committed rules have it on the
 same tab, so verify the data path there (`references/api.md`).
 **Remote databases** — `connections: [{ "name": "warehouse", "engine": "postgres" }]`

@@ -165,6 +165,9 @@ in `try` / `catch`.
 - **`api.db.query(sql, params?)` / `api.db.run(sql, params?)`** — the composition's own
   SQLite database (`storage` tables), and **`api.db.connection(name)`** — a declared
   remote database the user connects in Shim's settings (`references/databases.md`).
+  `api.db.subscribe(sql, params, cb)` (or a supabase chain ending in `.subscribe(cb)`) is a
+  live read: `cb` gets what `query` resolves, now and after each change, and it returns
+  `stop()`. Turning the composition off ends it.
 - The page can't navigate away from its own `compose://` origin: a real click on an
   http(s) link opens a new tab; scripted navigation and `window.open` elsewhere are
   blocked.

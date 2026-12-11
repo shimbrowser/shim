@@ -30,6 +30,11 @@ import type { Rule, Spec } from './types';
 import type { CoreApi, CoreRouteMountApi, HostApiMembers, RouteMatch } from './api';
 import { errMessage } from './error';
 import { nextFrame } from './next-frame';
+import { addCleanup, runCleanups, setUpMount } from './mount-cleanups';
+
+function logRouteCleanupError(err: unknown): void {
+  console.error('[shim] route cleanup failed', err);
+}
 
 // routeRule's single mounted-route record — see mountRoute/unmountRoute.
 interface MountedRoute {
@@ -167,28 +172,31 @@ export function routeRule(rule: Rule, spec: Spec, api: CoreApi, handlers: Handle
     routeChangeTeardowns.clear();
     const cleanups: Array<() => void> = [];
     const mountApi: CoreRouteMountApi = Object.assign(Object.create(api) as CoreApi & HostApiMembers, {
-      cleanup(fn: () => void) { if (typeof fn === 'function') cleanups.push(fn); },
+      // After the route unmounted, a registration runs at once (mount-cleanups.ts).
+      cleanup(fn: () => void) { addCleanup(cleanups, fn, logRouteCleanupError); },
       onRouteChange(cb: (match: RouteMatch) => void | (() => void)) {
         if (typeof cb === 'function') routeChangeCbs.push(cb);
       },
     });
-    let outputs: Node[];
-    try {
-      const raw = handlerFn({
-        match: { path: routeMatch.normalizePath(location.pathname), params: m.params },
-        mutation: mut,
-        rule,
-        spec,
-        api: mountApi,
-      });
-      outputs = normalizeOutputs(raw);
-    } catch (err) {
-      console.error('[shim] mount-route handler failed', err);
-      reportHandlerError(err);
+    // A handler that throws never mounts: what it registered first runs now.
+    const setup = setUpMount(cleanups, () => normalizeOutputs(handlerFn({
+      match: { path: routeMatch.normalizePath(location.pathname), params: m.params },
+      mutation: mut,
+      rule,
+      spec,
+      api: mountApi,
+    })), logRouteCleanupError);
+    if (!setup.ok) {
+      console.error('[shim] mount-route handler failed', setup.error);
+      reportHandlerError(setup.error);
       return;
     }
+    const outputs: Node[] = setup.value;
     const body = document.body;
-    if (!body) return;
+    if (!body) {
+      runCleanups(cleanups, logRouteCleanupError);
+      return;
+    }
     injectReplaceRootRule(token);
     injectRouteEnvRule(token);
     tagReplaceRootAnchor(body, token);
@@ -268,9 +276,7 @@ export function routeRule(rule: Rule, spec: Spec, api: CoreApi, handlers: Handle
     }
     routeChangeTeardowns.clear();
     routeChangeCbs.length = 0;
-    for (const fn of entry.cleanups) {
-      try { fn(); } catch (err) { console.error('[shim] route cleanup failed', err); }
-    }
+    runCleanups(entry.cleanups, logRouteCleanupError);
     for (const node of entry.outputs) node.remove();
     if (document.body) stripReplaceRootToken(document.body, token);
     removeReplaceRootRule(token);

@@ -32,7 +32,12 @@ import { makeReconciler } from './rule-reconcile';
 import type { Rule, Anchor } from './types';
 import type { CoreApi, CoreAnchoredHandlerApi, HostApiMembers } from './api';
 import { nextFrame } from './next-frame';
+import { addCleanup, runCleanups } from './mount-cleanups';
 import { judgeMount, makeInsertionLog } from './mount-health';
+
+function logCleanupError(err: unknown): void {
+  console.error('[shim] cleanup failed', err);
+}
 
 // --- Own-DOM guard ----------------------------------------------------------
 //
@@ -322,9 +327,11 @@ export function applyRule(
     // property scoped to this mount's `cleanups` array. Concurrent mounts of the
     // same rule on different anchors get distinct proxies — one anchor's cleanup
     // registrations don't leak into another's.
+    // A registration after the mount ended (async handler work that outlived
+    // its anchor) runs at once (mount-cleanups.ts).
     const mountApi: CoreAnchoredHandlerApi = Object.assign(Object.create(api) as CoreApi & HostApiMembers, {
       cleanup(fn: () => void) {
-        if (typeof fn === 'function') cleanups.push(fn);
+        addCleanup(cleanups, fn, logCleanupError);
       },
       onAnchorChange(fn: () => unknown) {
         return changeHub.register(change, fn, currentHandler);
@@ -394,9 +401,7 @@ export function applyRule(
   function teardownEntry(entry: RuleMountEntry) {
     // Hooks die first: no callback runs once its mount is going away.
     if (entry.change) changeHub.kill(entry.change);
-    for (const fn of entry.cleanups) {
-      try { fn(); } catch (err) { console.error('[shim] cleanup failed', err); }
-    }
+    runCleanups(entry.cleanups, logCleanupError);
     for (const node of entry.outputs) {
       mountedOutputRoots.delete(node);
       outputOwners.delete(node);

@@ -109,7 +109,7 @@ for (const tool of staticTools()) {
 const API_MEMBERS = [
   'api.origin', 'api.host', 'api.cleanup', 'api.onAnchorChange(',
   'api.storage', 'api.storage.pack', 'api.storage.global', 'api.shared',
-  'api.db', 'api.db.query', 'api.db.run', 'api.db.connection',
+  'api.db', 'api.db.query', 'api.db.run', 'api.db.subscribe', 'api.db.connection',
   'api.settings.get(', 'api.settings.getAll(', 'api.fetch(', 'api.ai.complete(',
   'api.onRouteChange(', 'api.modules.invoke(',
 ];
