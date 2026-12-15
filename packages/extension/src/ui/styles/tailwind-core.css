@@ -104,6 +104,8 @@
   --shadow-popover: var(--shadow-popover);
 
   --shadow-floating: 0 2px 2px -1px rgba(var(--shadow-rgb), 0.08), 0 7px 10px -5px rgba(var(--shadow-rgb), 0.14), 0 11px 16px -9px rgba(var(--shadow-rgb), 0.18);
+  --shadow-dock: 0 8px 28px -8px rgba(var(--shadow-rgb), 0.24), 0 2px 6px -1px rgba(var(--shadow-rgb), 0.1);
+  --shadow-dock-landing: 0 8px 28px -8px rgba(var(--shadow-rgb), 0.24), 0 0 0 6px var(--accent-soft);
   --shadow-glow: var(--focus-glow);
 
   --shadow-drop-before: inset 0 2px 0 0 var(--accent);
