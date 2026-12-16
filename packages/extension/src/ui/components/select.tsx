@@ -4,7 +4,7 @@
 // through a portal into this same document, so it is clipped at its surface's
 // edge (each chrome surface is its own WebContentsView).
 import * as SelectPrimitive from '@radix-ui/react-select';
-import type { ComponentProps } from 'react';
+import { useRef, useState, type ComponentProps, type SyntheticEvent } from 'react';
 import { CheckIcon, ChevronIcon } from '../icons';
 import { cn } from '../lib/cn';
 
@@ -64,4 +64,61 @@ export function SelectLabel({ className, ...props }: ComponentProps<typeof Selec
 
 export function SelectSeparator({ className, ...props }: ComponentProps<typeof SelectPrimitive.Separator>) {
   return <SelectPrimitive.Separator className={cn('-mx-1 my-1 h-px bg-border-soft', className)} {...props} />;
+}
+
+// A labelled, controlled Select for flat lists. Prefix every choice because
+// Radix reserves '' for the placeholder, while filters use it for All or None.
+export function SelectField({ id, label, className, value, options, disabled, placeholder, onValueChange, onReselect }: {
+  id?: string;
+  label: string;
+  className?: string;
+  value: string | null;
+  options: readonly { value: string; label: string }[];
+  disabled?: boolean;
+  placeholder?: string;
+  onValueChange(value: string): void;
+  onReselect?(): void;
+}) {
+  // Radix only reports changed values. A retry of the current profile counts
+  // only if Radix accepts the gesture and closes the menu during that event.
+  // A prevented opening pointer-up or a space in type-ahead keeps it open.
+  const [open, setOpen] = useState(false);
+  const pendingReselect = useRef(false);
+  function markReselect(event: SyntheticEvent): void {
+    if (event.defaultPrevented) return;
+    pendingReselect.current = true;
+    queueMicrotask(() => { pendingReselect.current = false; });
+  }
+  const selected = options.find((option) => option.value === value);
+  return (
+    <Select
+      disabled={disabled}
+      value={selected ? ':' + selected.value : ''}
+      onValueChange={(next) => { onValueChange(next.slice(1)); }}
+      open={open}
+      onOpenChange={(nextOpen) => {
+        setOpen(nextOpen);
+        if (!nextOpen && pendingReselect.current) onReselect?.();
+        pendingReselect.current = false;
+      }}
+    >
+      <SelectTrigger id={id} aria-label={label} className={className}>
+        <SelectValue placeholder={placeholder}>{selected?.label}</SelectValue>
+      </SelectTrigger>
+      <SelectContent collisionPadding={6} className="max-w-screen">
+        {options.map((option) => (
+          <SelectItem
+            className="h-auto min-h-8 py-1 wrap-anywhere"
+            key={option.value}
+            value={':' + option.value}
+            {...(option === selected && onReselect ? {
+              onPointerUp: markReselect,
+              onClick: markReselect,
+              onKeyDown: (event) => { if (event.key === 'Enter' || event.key === ' ') markReselect(event); },
+            } : {})}
+          >{option.label}</SelectItem>
+        ))}
+      </SelectContent>
+    </Select>
+  );
 }
