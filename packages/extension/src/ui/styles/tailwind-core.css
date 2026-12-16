@@ -407,6 +407,8 @@
 
   --shadow-tab-new-fade: -8px 0 8px -4px var(--chrome-strip), 6px 0 0 0 var(--chrome-strip);
   --color-spinner-track: rgba(var(--ink-rgb), 0.18);
+  /* Over a site's own field, light or dark whatever Shim's theme is: one grey that reads on both. */
+  --color-spinner-on-page: #808080;
   --shadow-tab-edit: 0 0 0 1.5px var(--accent), 0 0 0 4px var(--accent-soft);
 
   --shadow-tab-active: inset 0 0 0 1px var(--border);
