@@ -212,6 +212,16 @@
   }
 }
 
+@utility irid-rim-run {
+  @apply irid-rim;
+  &::before {
+    background-size: 200% 100%;
+    animation: irid-run 2.4s linear infinite;
+    @media (prefers-reduced-motion: reduce) {
+      animation: none;
+    }
+  }
+}
 @utility irid-rule {
   background: var(--irid-rule);
 }
