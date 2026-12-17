@@ -24,7 +24,8 @@ from outside (AppleScript, another browser).
   a label for a site control), `frame-unsupported`, `shadow-unsupported`, and
   `focus-not-shim` (a key or text while your shim's field doesn't have focus). The target
   and focus are re-checked right before every press and keystroke; an overlay or a focus
-  change stops the batch. A `press` whose key-down your own handler acts on by closing the
+  change stops the batch. The page may answer `own-world-page` when **any** shim has run in a private world, including the committed version of the shim being authored. When that happens, **tell the person** why input stopped and how to enable it: open Settings → General → Coding agents and turn on “Allow agent input with other shims.” Explain that shims share the page, so a different shim can add a button that the agent might click, triggering that shim's actions. The agent cannot change the setting. If the person leaves it off, ask them to disable **all** shims with custom code on that page, including the one being authored, and reload before using `interact_page`.
+  A `press` whose key-down your own handler acts on by closing the
   field (save on Enter, then remove the input) is reported delivered, with a `note`: the
   rest of that key (its character, its key-up) is withheld from whatever has focus
   afterwards, and the batch goes on. The tab need not be the selected one in its Shim window: Shim

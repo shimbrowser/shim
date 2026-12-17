@@ -718,7 +718,13 @@ const SESSION_INTERACT_PAGE: ToolDefinition = {
     'site (in a site form, inside a site link or button, a label for a site ' +
     'control) are refused with a typed error (not-shim-dom, other-shim-dom, ' +
     'site-activation, frame-unsupported, shadow-unsupported); a key or text ' +
-    "goes only to your shim's focused field (focus-not-shim). The tab need " +
+    "goes only to your shim's focused field (focus-not-shim). A tab that has " +
+    'run a shim in a private world is refused (own-world-page) unless the person ' +
+    'enables Settings → General → Allow agent input with other shims. That ' +
+    'setting lets an agent test its preview, with the risk that a control ' +
+    'another shim placed inside it may receive input. If refused with ' +
+    'own-world-page, tell the person how to find this setting and explain ' +
+    'that risk before retrying. The tab need ' +
     "not be the selected one in its Shim window: Shim keeps it painting for " +
     'the batch without showing it (the site may see the tab as focused ' +
     'meanwhile). While its window is minimized or hidden, or Shim cannot ' +
