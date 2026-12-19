@@ -16,6 +16,7 @@
   --container-md: 448px;
 
   --container-url-pill: 520px;
+  /* The design doc's column (shim://design): a document's measure, centered in the page. */
 
   --color-*: initial;
   --color-transparent: transparent;
