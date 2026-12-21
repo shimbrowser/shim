@@ -124,7 +124,7 @@ time.
 | Permission | What it is for |
 |---|---|
 | Site access (`optional_host_permissions`) | Asked when you install a shim, for exactly the sites it names, and given back when you remove it. Also asked when you approve a secret, for exactly the service it goes to, and given back when you revoke it. Never all sites at once. |
-| `userScripts` | Runs shims with script handlers in Chrome's user-script world, where a site's own security policy can't block them. Needs **Allow user scripts**. |
+| `userScripts` | Runs each shim with script handlers in its own authenticated Chrome user-script world, where a site's own security policy can't block it and another shim can't impersonate it. Needs **Allow user scripts**. |
 | `scripting` | Runs declarative shims as content scripts, and applies a change to tabs already open. |
 | `storage` | The extension's own bookkeeping between restarts. Your shims live in the extension's database, which is removed with it. |
 | `webNavigation` | Notices page loads, to re-check whether user scripts are allowed and to wait for a tab Claude opened to finish loading. |
@@ -148,7 +148,8 @@ Beta. What works today:
   `remove`, `inject-element`, `inject-html`, plus the shim's own stylesheet.
 - With user scripts allowed (full mode, below), rules with handlers run too: `script`
   and `replace-root`, with `api.storage`, `api.settings`, `api.fetch` and `api.cleanup`.
-  Handlers compile in Chrome's user-script world, so a site's own CSP cannot block them.
+  Each shim's handlers compile in its own authenticated Chrome user-script world, so a
+  site's own CSP cannot block them and sibling shims cannot read or forge their traffic.
 - A shim that declares settings shows them on its page in the settings page, and its
   handlers read the values with `api.settings`. Saving a value re-runs the shim on the
   pages already open. Values stay in this browser and never travel with an export.
@@ -164,9 +165,10 @@ Beta. What works today:
   refused before its body is read. The extension cannot resolve DNS, so a name that
   resolves to a private address is not refused here as it is in the Shim browser; its
   response is readable only on the shim's own sites, which it runs on anyway.
-- Turn shims on and off from the popup or the settings page; changes reach the pages
-  already open, no reload. Remove is immediate, with Undo for a few seconds, and then
-  releases the site access the shim asked for.
+- Turn shims on and off from the popup or the settings page. Declarative changes reach
+  pages already open; turning on a handler or secret-bearing shim asks for a reload so
+  Chrome can create its private world. Remove is immediate, with Undo for a few seconds,
+  and then releases the site access the shim asked for.
 - When a site changes, the engine's deterministic rebase ladder runs in the page and the
   extension keeps the result: a healed anchor becomes a new version of the shim (every
   earlier version is restorable from its History), a rule the ladder could not re-find is
@@ -189,7 +191,8 @@ Not yet: the Chrome Web Store.
 
 Chrome extensions cannot compile code in a content script or an extension page. The
 engine needs compiled handler functions, so rules with handlers run only in **full
-mode**, where the engine runs in a user-script world whose CSP permits `eval`. Full mode
+mode**, where each such shim's engine runs in an authenticated user-script world whose
+CSP permits `eval`. Full mode
 is on while the user allows user scripts for the extension: the "Allow user scripts"
 toggle on the extension's card at `chrome://extensions` (Chrome 138 and later), or
 developer mode there (Chrome 135 to 137). The settings page's **User scripts** says which

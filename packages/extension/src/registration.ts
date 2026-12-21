@@ -1,9 +1,9 @@
 // Which scripts the worker registers: one per enabled shim, matching exactly
 // the shim's hosts, running the engine and the page runtime at
-// document_start. In declarative mode they are content scripts in the
-// isolated world (chrome.scripting); in full mode they are user scripts in
-// the user-script world (chrome.userScripts), whose CSP permits the handler
-// compile. Pure, so a harness pins it; the worker applies the result.
+// document_start in the isolated world (chrome.scripting). In full mode these
+// registrations remain the trusted declarative-only runtime; shims that can
+// execute imported handlers use authenticated named worlds from vault.ts.
+// Pure, so a harness pins it; the worker applies the result.
 //
 // Several shims on one host register the same files several times. The
 // runtime guards against that: the first copy in a document boots every
@@ -37,16 +37,6 @@ export interface ScriptRegistration {
   world: 'ISOLATED';
   allFrames: false;
   persistAcrossSessions: true;
-}
-
-/** A full-mode registration, the shape chrome.userScripts.register takes. User scripts persist across sessions on their own. */
-export interface UserScriptRegistration {
-  id: string;
-  matches: string[];
-  js: { file: string }[];
-  runAt: 'document_start';
-  world: 'USER_SCRIPT';
-  allFrames: false;
 }
 
 export function scriptIdFor(shimId: string): string {
@@ -85,18 +75,6 @@ export function registrationsFor(shims: readonly RegistrableShim[]): ScriptRegis
     world: 'ISOLATED',
     allFrames: false,
     persistAcrossSessions: true,
-  }));
-}
-
-/** The same selection as user-script registrations: the same files, the user-script world. */
-export function userScriptRegistrationsFor(shims: readonly RegistrableShim[]): UserScriptRegistration[] {
-  return registrable(shims).map(({ id, matches }) => ({
-    id,
-    matches,
-    js: RUNTIME_FILES.map((file) => ({ file })),
-    runAt: 'document_start',
-    world: 'USER_SCRIPT',
-    allFrames: false,
   }));
 }
 

@@ -60,7 +60,7 @@ export interface ShimStatus {
 export function shimStatus(shim: ShimSummary): ShimStatus {
   if (shim.needsFullMode) return { tone: 'blocked', text: 'Can’t run: needs user scripts', bucket: 'blocked' };
   if (!shim.enabled) return { tone: 'off', text: 'Off', bucket: 'off' };
-  if (shim.vault?.overlapping) return { tone: 'blocked', text: 'Not running: too many shims that keep secrets here', bucket: 'blocked' };
+  if (shim.vault?.overlapping) return { tone: 'blocked', text: 'Not running: too many shims that run code here', bucket: 'blocked' };
   if (shim.needsSetup) return { tone: 'attention', text: shim.setupNeed === 'key' ? 'Needs your API key' : 'Needs setup', bucket: 'setup' };
   if (shim.waitingForVault) return { tone: 'attention', text: 'Waiting for the vault', bucket: 'vault' };
   if (shim.review.length) {

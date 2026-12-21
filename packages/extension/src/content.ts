@@ -1,7 +1,7 @@
-// The page runtime's entry for the default world (runtime.ts): registered per
-// shim after the engine, in the user-script world in full mode and the
-// isolated world in declarative mode, and injected into open documents.
-// Vault shims never run here (vault-content.ts).
+// The shared declarative runtime's entry (runtime.ts): registered after the
+// engine in the isolated content-script world in both modes, and injected into
+// open documents. Shims with handlers or secrets run only in authenticated
+// private worlds (vault-content.ts).
 
 import { startRuntime } from './runtime';
 

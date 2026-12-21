@@ -369,7 +369,7 @@ function Needs({ data, here, reloadHint, tabId, host, reload }: { data: PopupDat
       )}
       {reloadHint && (
         <Panel icon="reload" title="Reload to apply">
-          <div className="text-sm text-text-soft">Shims that keep secrets start with the next page load.</div>
+          <div className="text-sm text-text-soft">Shims that run code or keep secrets start with the next page load.</div>
           {tabId !== null && <div className="mt-2.5"><Button size="sm" variant="primary" onClick={() => { void chrome.tabs.reload(tabId); window.close(); }}><Icon name="reload" size={14} />Reload {host}</Button></div>}
         </Panel>
       )}

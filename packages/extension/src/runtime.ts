@@ -1,7 +1,7 @@
-// The page runtime, registered per shim after the engine (`shim-core.page.js`,
-// global ShimCore) at document_start in the isolated world. It asks the
-// worker which shims run on this host and port and runs each through the
-// engine with the handler api this host gives: the core members, and
+// The page runtime, registered after the engine (`shim-core.page.js`, global
+// ShimCore) at document_start. It asks the worker which shims run on this host
+// and principal, then runs each through the engine with the handler api this
+// host gives: the core members, and
 // `api.storage`, `api.settings` and `api.fetch` over the worker; every other
 // member failing in its own shape with an `unsupported-api` event (D15).
 //
@@ -14,17 +14,17 @@
 //
 // Declarative mode: no handler compiles here (a content script cannot eval),
 // and the worker sends only shims that fit the mode, so no rule needs one.
-// Full mode registers this same runtime in the user-script world, where the
-// handlers compile (compile.ts) before the engine runs the shim. That world
-// has no onMessage, so the runtime is nudged over the port it holds to the
-// worker in both worlds; a dropped port (the worker idled out) is
+// Full mode gives every handler-bearing shim a private user-script world,
+// where its handlers compile (compile.ts) before the engine runs that shim.
+// Declarative-only shims remain together in the isolated world. A user-script
+// world has no onMessage, so the runtime is nudged over its authenticated port;
+// a dropped port (the worker idled out) is
 // reconnected, and one that cannot be (the extension instance is gone)
 // tears every shim down.
 //
-// A vault shim (it declares a secret, vault.ts) runs this same runtime in a
-// world of its own (vault-content.ts), registered at load with a token the
-// worker checks on every message and on the port: that runtime runs its one
-// shim, takes no runtime mark, and tears down when its token goes stale.
+// A private world is registered at load with a token the worker checks on
+// every message and port. Its runtime runs one shim, takes no shared runtime
+// mark, and tears down when its token goes stale.
 
 import type * as Core from '@shimbrowser/core';
 import type { Rule } from '@shimbrowser/core/types';
@@ -55,13 +55,12 @@ interface Runtime {
 }
 
 /**
- * Starts the page runtime in this world. `vault` is null for the default
- * world (every shim that is not a vault shim, or the isolated world in
- * declarative mode). In a vault world it is the boot the registration
- * planted (vault.ts): the runtime runs that one shim, proves itself with the
- * token on every message and on its port, and never touches the document's
- * runtime mark (it holds no takeover role: the default world's runtime and
- * each vault world's run side by side, each over its own engine instance).
+ * Starts the page runtime in this world. `vault` is null for the shared
+ * isolated declarative runtime. In a private world it is the boot planted by
+ * the registration (vault.ts): the runtime runs that one shim, proves itself
+ * with the token on every message and port, and never touches the document's
+ * shared-runtime mark. The isolated runtime and private worlds run side by
+ * side, each over its own engine instance.
  */
 export function startRuntime(vault: VaultBoot | null): void {
   // One runtime per document: several shims on one host register the same
@@ -79,8 +78,8 @@ export function startRuntime(vault: VaultBoot | null): void {
   ShimCore.watchDeployId(document);
   // The messaging primitives, captured before any handler compiles: a handler
   // that wraps chrome.runtime afterwards sees nothing of this runtime's
-  // traffic. (In a vault world only that shim's own handlers run; in the
-  // default world no token exists to see.)
+  // traffic. In a private world only that shim's own handlers run; the shared
+  // isolated world compiles no imported handler source.
   const runtimeApi = chrome.runtime;
   const sendMessage = runtimeApi.sendMessage.bind(runtimeApi) as (msg: unknown) => Promise<WorkerAnswer>;
   const connectPort = runtimeApi.connect.bind(runtimeApi) as (info: { name: string }) => chrome.runtime.Port;
@@ -386,7 +385,7 @@ export function startRuntime(vault: VaultBoot | null): void {
       return; // no worker: nothing changes
     }
     if (retired) return;
-    // A vault world whose token the worker no longer honors (rotated, revoked,
+    // A private world whose token the worker no longer honors (rotated, revoked,
     // or the worker found its accounting interrupted): this document's world
     // is done; the shim comes back on the next load, with the new token.
     if (vault && !answer.ok && answer.error === STALE_TOKEN) {
@@ -395,7 +394,7 @@ export function startRuntime(vault: VaultBoot | null): void {
     }
     if (!answer.ok || !('shims' in answer)) return;
     const bundle = answer as BundleAnswer;
-    // A vault world runs its own shim and nothing else, whatever an answer lists.
+    // A private world runs its own shim and nothing else, whatever an answer lists.
     if (vault) bundle.shims = bundle.shims.filter((shim) => shim.id === vault.shimId);
     const stamps = new Map([...controls].map(([id, r]) => [id, {
       priority: r.priority, version: r.version, handlersKey: r.handlersKey, ...(r.settingsKey !== undefined ? { settingsKey: r.settingsKey } : {}),
@@ -481,11 +480,9 @@ export function startRuntime(vault: VaultBoot | null): void {
       });
     }
   };
-  // A vault world takes nudges only on its authenticated port: a world with
-  // its own worldId and messaging also receives chrome.tabs.sendMessage, and
-  // the worker's refresh tells every tab without a default runtime port to
-  // retire (in full mode), which would tear the vault shim down on a worker
-  // wake. Only the default runtime answers tab messages.
+  // A private world takes nudges only on its authenticated port: a world with
+  // its own worldId and messaging also receives chrome.tabs.sendMessage, but
+  // only the shared isolated runtime answers tab messages.
   if (onMessage && !vault) {
     onMessage.addListener((msg: unknown, sender, sendResponse: (answer: { ok: true }) => void) => {
       if (sender.id !== chrome.runtime.id || !isToRuntime(msg)) return false;
@@ -542,7 +539,7 @@ export function startRuntime(vault: VaultBoot | null): void {
       if (contextGone()) throw new Error('extension context invalidated');
       next = connectPort({ name: RUNTIME_PORT });
       // The first message says who holds the port: the worker answers nothing
-      // on it before then, and a vault world proves itself with its token.
+      // on it before then, and a private world proves itself with its token.
       const hello: FromRuntime = vault ? { type: 'auth', token: vault.token } : { type: 'hello' };
       next.postMessage(hello);
     } catch {
@@ -557,7 +554,7 @@ export function startRuntime(vault: VaultBoot | null): void {
       // The context is gone the moment the instance is: tear down now, not
       // after the reconnect delay, so a successor finds the document free.
       if (contextGone()) { invalidated(); return; }
-      // A vault world's port also closes when the worker refuses its token
+      // A private world's port also closes when the worker refuses its token
       // (rotated, revoked): it asks again first, and a stale token tears it
       // down instead of reconnecting forever.
       if (vault) sync();

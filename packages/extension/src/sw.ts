@@ -3,11 +3,11 @@
 // settings page. It holds no key and runs no model; a session host and the
 // bridge arrive in later phases.
 //
-// Two modes (capabilities.ts). Full mode, while the user allows user
-// scripts: the engine and the runtime are user scripts in the user-script
-// world, whose CSP permits the handler compile, and rules with handlers
-// run. Declarative mode otherwise: content scripts in the isolated world,
-// declarative rules only. The mode is measured by a call on the API (the
+// Two modes (capabilities.ts). Full mode, while the user allows user scripts:
+// each handler shim's engine and runtime use an authenticated private world
+// whose CSP permits compilation; trusted declarative-only shims remain content
+// scripts in the isolated world. Declarative mode runs only those content
+// scripts and declarative rules. The mode is measured by a call on the API (the
 // toggle fires no event and reloads nothing: under a running extension the
 // API object stays and its calls start throwing), so the worker measures
 // again on every navigation and every message, and when the answer has
@@ -24,8 +24,7 @@ import { preflightSpec } from '@shimbrowser/core/capability-preflight';
 import type { PageHostCapabilities } from '@shimbrowser/core/page-host';
 import { openShimStore, type ShimStore, type InstalledShim } from './store';
 import {
-  registrationsFor, userScriptRegistrationsFor, shimIdFor, patternsFor, RUNTIME_FILES,
-  USER_SCRIPT_WORLD_CSP,
+  registrationsFor, shimIdFor, patternsFor, RUNTIME_FILES,
 } from './registration';
 import { capabilitiesFor, detectMode, sessionCapabilities, VAULT_ENABLED, type ExtensionMode } from './capabilities';
 import { arbitrate, createModeHold, type RuntimeWorld as ArbitratedWorld } from './arbitrate';
@@ -126,21 +125,23 @@ function vaultStore(): Promise<VaultStore> {
   return vaultStorePromise;
 }
 
-// --- vault shims ------------------------------------------------------------------
+// --- private user-script worlds ----------------------------------------------------
 //
-// A shim that declares a secret runs in a world of its own (vault.ts,
-// vault-sync.ts), never in the default world beside other shims' handlers.
+// A shim that declares a secret or can execute handler source runs in a world
+// of its own (vault.ts, vault-sync.ts), never beside another shim's handlers.
 // Every message and port from a user-script world resolves to one principal
-// at the door: the default world (no token), or one vault shim's current
-// registration (its token). A vault shim's state answers only its own
-// principal; an invalid token is refused, never read as the default world.
+// at the door: one shim's current registration token. The tokenless default
+// principal exists only in the isolated content-script world, where imported
+// handler source never runs. An invalid or omitted user-script token is
+// refused, never read as the default world.
 
 /**
- * Who sent a runtime message: the default world, or one vault shim's
- * current registration. The extension's own pages are the default principal
- * too; their messages are page messages, which no runtime may send.
+ * Who sent a runtime message: the isolated declarative runtime, or one shim's
+ * current private-world registration. The extension's own pages are the
+ * default principal too; their messages are page messages, which no runtime
+ * may send.
  */
-type Principal = { kind: 'default' } | { kind: 'vault'; shimId: string; generation: number };
+type Principal = { kind: 'default' } | { kind: 'shim'; shimId: string; generation: number };
 const DEFAULT_PRINCIPAL: Principal = { kind: 'default' };
 
 /** The vault registrations and tokens as last loaded or saved. */
@@ -203,25 +204,33 @@ function isVaultShim(shim: InstalledShim): boolean {
   return SHIM_EXTENSION_TEST_BUILD ? vaultTestWorlds.has(shim.id) : false;
 }
 
-/** The vault shim's current registration generation, if it has one. */
-function vaultGeneration(shimId: string): number | null {
+/** Does this shim need authenticated code execution in its own user-script world? */
+function hasOwnWorld(shim: InstalledShim): boolean {
+  if (isVaultShim(shim) || Object.keys(shim.handlers).length > 0) return true;
+  // A full-only spec with a missing handler module still belongs in the same
+  // fail-closed path; it must never make the default runtime compile code.
+  return !fitsCapabilities(shim, caps('declarative'));
+}
+
+/** The private world's current registration generation, if it has one. */
+function worldGeneration(shimId: string): number | null {
   const record = vaultState?.phase === 'idle' || vaultOwnRun ? vaultState?.records[shimId] : undefined;
   return record ? record.generation : null;
 }
 
-/** May `principal` act for `shim`? A vault shim answers only its current registration; every other shim only the default world. */
+/** May `principal` act for `shim`? A private-world shim answers only its own current registration. */
 function mayActFor(shim: InstalledShim, principal: Principal): boolean {
-  if (!isVaultShim(shim)) return principal.kind === 'default';
-  return principal.kind === 'vault' && principal.shimId === shim.id && vaultGeneration(shim.id) === principal.generation;
+  if (!hasOwnWorld(shim)) return principal.kind === 'default';
+  return principal.kind === 'shim' && principal.shimId === shim.id && worldGeneration(shim.id) === principal.generation;
 }
 
-/** The principal a runtime message proves: none (`null`) for a token that is not current, or one from anywhere but a user-script world. */
+/** The principal a runtime message proves; tokenless user-script traffic is never the default principal. */
 async function principalFor(world: RuntimeWorld, auth: unknown): Promise<Principal | null> {
-  if (auth === undefined) return DEFAULT_PRINCIPAL;
+  if (auth === undefined) return world === 'isolated' ? DEFAULT_PRINCIPAL : null;
   if (world !== 'user-script') return null;
   await vaultReady;
   const found = principalForToken(vaultState, auth, vaultOwnRun);
-  return found ? { kind: 'vault', ...found } : null;
+  return found ? { kind: 'shim', ...found } : null;
 }
 
 /** Rotation asked for since the last vault reconcile: every shim's, or these. */
@@ -602,22 +611,11 @@ async function granted<T extends { matches: string[] }>(registrations: readonly 
   return out;
 }
 
-// The user-script world's configuration, once per worker boot. Chrome keeps
-// the configuration across the toggle going off and on, so a configureWorld
-// that repeats it changes nothing and the renderers, whose copy the toggle
-// cleared, never hear of it again: a page's user-script world then has no
-// chrome.runtime.sendMessage and the runtime cannot reach the worker. A
-// reset first makes the configure a change every renderer receives.
-// (resetWorldConfiguration arrived in Chrome 128.)
-let worldConfigured = false;
-/** Configures the default world if this boot has not; answers whether it did (the vault worlds then need theirs again too). */
-async function configureUserScriptWorld(): Promise<boolean> {
-  if (worldConfigured) return false;
-  await userScriptsApi().resetWorldConfiguration();
-  await chrome.userScripts.configureWorld({ csp: USER_SCRIPT_WORLD_CSP, messaging: true });
-  worldConfigured = true;
-  return true;
-}
+// Chrome keeps named-world configuration across the user-scripts toggle, but
+// renderers lose their copy. The first full-mode sync of this worker asks the
+// reconciler to reset and configure every admitted world, making the change
+// visible to renderers again. (resetWorldConfiguration arrived in Chrome 128.)
+let worldsConfigured = false;
 
 /** chrome.userScripts with the members the bundled types may lack (worldId: Chrome 133; resetWorldConfiguration: 128). */
 function userScriptsApi(): {
@@ -631,14 +629,14 @@ function userScriptsApi(): {
 let vaultRuntimeSource: Promise<string> | null = null;
 
 /**
- * The vault registrations brought in line with the vault shims that should
- * run (enabled, fitting, granted), with any rotation asked for since the last
- * time. A failure is logged and leaves the state marked interrupted, so every
- * vault token is refused until a later sync recovers.
+ * The private-world registrations brought in line with the shims that should
+ * run there (enabled, fitting, granted), with any requested token rotation.
+ * A failure leaves the state marked interrupted, so every private-world token
+ * is refused until a later sync recovers.
  */
-async function syncVault(vaultShims: readonly InstalledShim[], configure: boolean): Promise<void> {
+async function syncPrivateWorlds(privateShims: readonly InstalledShim[], configure: boolean): Promise<void> {
   const candidates: VaultCandidate[] = [];
-  for (const shim of vaultShims) {
+  for (const shim of privateShims) {
     const matches = patternsFor(shim);
     if (matches.length && (await chrome.permissions.contains({ origins: matches }))) candidates.push({ id: shim.id, name: shim.name, matches });
   }
@@ -676,7 +674,7 @@ async function syncVault(vaultShims: readonly InstalledShim[], configure: boolea
     // and an interrupted one revokes everything first).
     vaultState = { ...(vaultState ?? emptyVaultState()), phase: 'running' };
     vaultOwnRun = false;
-    console.error('[shim] the vault registrations could not be synced; vault shims are off until the next sync', err instanceof Error ? err.message : String(err));
+    console.error('[shim] the private-world registrations could not be synced; affected shims are off until the next sync', err instanceof Error ? err.message : String(err));
   }
 }
 
@@ -685,31 +683,29 @@ async function syncRegistrations(): Promise<void> {
     await vaultReady;
     const mode = await refreshMode();
     const fitting = (await (await store()).listShims()).filter(fitsMode);
-    // The default world's registrations leave vault shims out: they run only in their own world.
-    const shims = fitting.filter((shim) => !isVaultShim(shim));
-    // Our content scripts go first in both modes: declarative mode replaces
-    // them, full mode runs the engine in the user-script world alone (one
-    // engine per document, and a mode flip leaves the other mode's
-    // registrations behind).
+    // Imported handler code never enters the shared default runtime. Private
+    // shims get authenticated named user-script worlds in full mode; trusted
+    // declarative-only shims keep using the isolated content-script world in
+    // both modes.
+    const shared = fitting.filter((shim) => !hasOwnWorld(shim));
     const existing = await chrome.scripting.getRegisteredContentScripts();
     const ours = existing.map((s) => s.id).filter((id) => shimIdFor(id) !== null);
     if (ours.length) await chrome.scripting.unregisterContentScripts({ ids: ours });
+    const wanted = await granted(registrationsFor(shared));
+    if (wanted.length) await chrome.scripting.registerContentScripts(wanted);
     if (mode === 'full') {
-      const reconfigured = await configureUserScriptWorld();
+      const reconfigured = !worldsConfigured;
+      worldsConfigured = true;
       const registered = await chrome.userScripts.getScripts();
+      // Remove default-world registrations left by an older extension build.
       const stale = registered.map((s) => s.id).filter((id) => shimIdFor(id) !== null);
       if (stale.length) await chrome.userScripts.unregister({ ids: stale });
-      const wanted = await granted(userScriptRegistrationsFor(shims));
-      if (wanted.length) await chrome.userScripts.register(wanted);
-      await syncVault(fitting.filter((shim) => shim.enabled && isVaultShim(shim)), reconfigured);
+      await syncPrivateWorlds(fitting.filter((shim) => shim.enabled && hasOwnWorld(shim)), reconfigured);
     } else {
-      // Full mode's user scripts, if any are left, are inert while the user
-      // disallows user scripts, and the API to drop them is gone with it;
-      // the next full-mode sync replaces them. The world configuration is
-      // re-sent then too.
-      worldConfigured = false;
-      const wanted = await granted(registrationsFor(shims));
-      if (wanted.length) await chrome.scripting.registerContentScripts(wanted);
+      // Full mode's named user scripts, if any are left, are inert while the
+      // user disallows user scripts and the API to drop them is gone with it.
+      // The next full-mode sync replaces and reconfigures them.
+      worldsConfigured = false;
     }
     syncedMode = mode;
   });
@@ -724,9 +720,9 @@ async function syncRegistrations(): Promise<void> {
 // one document's runtime; the map says which tab it is in. Content
 // scripts connect on onConnect, user scripts on onUserScriptConnect.
 // A port belongs to one document's runtime in one world, as one principal:
-// the default world's runtime (at most one per tab, the arbitration below),
-// or a vault shim's (one per vault world). A port is quarantined until its
-// first message says which (vault.ts), and nothing is posted to it before.
+// the isolated declarative runtime (at most one per tab), or one shim's
+// authenticated private world. A port is quarantined until its first message
+// proves which, and nothing is posted to it before.
 interface RuntimeRecord {
   tabId: number;
   world: RuntimeWorld;
@@ -788,15 +784,15 @@ function disconnectQuietly(port: chrome.runtime.Port): void {
   try { port.disconnect(); } catch { /* already gone */ }
 }
 
-/** The port's first message decides it: a default-world runtime's hello, or a vault world's token. Anything else closes it. */
+/** The port's first message decides it: an isolated runtime's hello, or a private world's token. Anything else closes it. */
 async function classifyPort(port: chrome.runtime.Port, world: RuntimeWorld, tabId: number, documentId: string | undefined, url: UrlParts | null, first: FromRuntime): Promise<void> {
-  if (first.type === 'hello') {
+  if (first.type === 'hello' && world === 'isolated') {
     acceptDefaultPort(port, world, tabId, documentId, url);
     return;
   }
   if (first.type === 'auth') {
     const principal = await principalFor(world, first.token);
-    if (principal?.kind === 'vault') {
+    if (principal?.kind === 'shim') {
       runtimePorts.set(port, { tabId, world, ...(documentId !== undefined ? { documentId } : {}), ...(url ? { url } : {}), principal });
       port.onDisconnect.addListener(() => { runtimePorts.delete(port); });
       notifyPortWaiters(tabId, port);
@@ -851,19 +847,10 @@ chrome.runtime.onConnect.addListener(acceptRuntimePort('isolated'));
 const onUserScriptConnect = (chrome.runtime as { onUserScriptConnect?: chrome.events.Event<(port: chrome.runtime.Port) => void> }).onUserScriptConnect;
 if (onUserScriptConnect) onUserScriptConnect.addListener(acceptRuntimePort('user-script'));
 
-/** The engine and the runtime into `tabId`, or the runtime alone where the engine already runs, in the mode's world. */
-async function injectRuntime(tabId: number, mode: ExtensionMode): Promise<void> {
+/** The trusted declarative engine and runtime into `tabId`, in the isolated world. */
+async function injectRuntime(tabId: number): Promise<void> {
   const [engine, runtime] = RUNTIME_FILES;
   if (engine === undefined || runtime === undefined) return;
-  if (mode === 'full') {
-    // The default world only: a vault shim's world is never injected into an
-    // open document (vault.ts), it comes with the next load.
-    const target = { tabId };
-    const [probe] = await chrome.userScripts.execute({ target, js: [{ code: 'typeof ShimCore !== "undefined"' }] });
-    const js: [{ file: string }, ...{ file: string }[]] = probe?.result === true ? [{ file: runtime }] : [{ file: engine }, { file: runtime }];
-    await chrome.userScripts.execute({ target, js });
-    return;
-  }
   const target = { tabId };
   const [probe] = await chrome.scripting.executeScript({
     target,
@@ -881,16 +868,12 @@ async function injectRuntime(tabId: number, mode: ExtensionMode): Promise<void> 
 // isolated-world runtime; a document that runs the runtime syncs on it
 // (content.ts), and the nudge needs no site access, so it reaches a page
 // whose site the extension can no longer touch (access revoked) and the
-// shims that no longer run there are torn down. In full mode an
-// isolated-world runtime (a page loaded while user scripts were off) is
-// retired instead, since it can never compile a handler: it tears down
-// and drops its mark, and the page is treated as one with no runtime.
-// Then, for the tabs on `patterns` that did not answer (no runtime yet: a
-// shim just enabled on a page loaded before, a page loaded while the mode
-// had nothing registered, a page just retired), the engine and the
-// runtime are injected in the mode's world; the user-script runtime waits
-// for the retired one's mark to go before it boots. Every tab is best
-// effort: one the extension cannot reach is skipped.
+// shims that no longer run there are torn down. Private-world runtimes are
+// nudged only over their authenticated ports and never count as the shared
+// declarative runtime. Then, for tabs on `patterns` that did not answer, the
+// trusted declarative engine and runtime are injected in the isolated world.
+// Private worlds come only from their registrations on a page load. Every tab
+// is best effort: one the extension cannot reach is skipped.
 // Refreshes queue behind registration syncs and each other: two at once
 // would both find a tab without a runtime and inject the engine twice.
 function refreshOpenTabs(patterns: readonly string[]): Promise<void> {
@@ -898,16 +881,13 @@ function refreshOpenTabs(patterns: readonly string[]): Promise<void> {
 }
 
 async function refreshOpenTabsNow(patterns: readonly string[]): Promise<void> {
-  const mode = modeNow;
   const answered = new Set<number>();
-  // What an isolated-world runtime is told: in full mode it leaves, and a
-  // user-script runtime is injected in its place.
-  const toIsolated: ToRuntime = mode === 'full' ? { type: 'retire' } : { type: 'sync' };
+  const toIsolated: ToRuntime = { type: 'sync' };
   for (const [port, record] of runtimePorts) {
-    const nudge: ToRuntime = record.world === 'isolated' ? toIsolated : { type: 'sync' };
+    const nudge: ToRuntime = { type: 'sync' };
     post(port, nudge);
-    // A vault world's runtime looks again too (a revoked token tears it down),
-    // but it is not the tab's default runtime: that one may still be missing.
+    // A private world's runtime looks again too (a revoked token tears it
+    // down), but it is not the tab's shared declarative runtime.
     if (nudge.type === 'sync' && isDefaultRecord(record) && runtimePorts.has(port)) answered.add(record.tabId);
   }
   let all: chrome.tabs.Tab[];
@@ -935,7 +915,7 @@ async function refreshOpenTabsNow(patterns: readonly string[]): Promise<void> {
   await Promise.all(tabs.map(async (tab) => {
     if (tab.id === undefined || answered.has(tab.id)) return;
     try {
-      await injectRuntime(tab.id, mode);
+      await injectRuntime(tab.id);
     } catch {
       // Not reachable: nothing to refresh there.
     }
@@ -956,8 +936,8 @@ async function hostsGranted(shim: InstalledShim): Promise<boolean> {
 /** The patterns of every shim that runs in this mode and whose hosts are held: where an open page may need the runtime. */
 async function activePatterns(): Promise<string[]> {
   await vaultReady;
-  // Vault shims are left out: their world is never injected into an open page.
-  const shims = (await (await store()).listShims()).filter((shim) => shim.enabled && fitsMode(shim) && !isVaultShim(shim));
+  // Private worlds are left out: they are never injected into an open page.
+  const shims = (await (await store()).listShims()).filter((shim) => shim.enabled && fitsMode(shim) && !hasOwnWorld(shim));
   const out = new Set<string>();
   for (const shim of shims) {
     if (await hostsGranted(shim)) for (const pattern of patternsFor(shim)) out.add(pattern);
@@ -1019,11 +999,11 @@ async function bootRefresh(): Promise<void> {
   await refreshOpenTabs(await activePatterns());
 }
 
-// Install and update clear user scripts: every vault token rotates, and the
-// vault locks (its session record goes with the old instance anyway). A
+// Install and update clear user scripts: every private-world token rotates,
+// and the vault locks (its session record goes with the old instance anyway). A
 // browser start rotates nothing: the registrations and
 // tokens of the last session come back with it, so the tabs it restores keep
-// their vault worlds; the vault itself starts locked (chrome.storage.session
+// their private worlds; the vault itself starts locked (chrome.storage.session
 // is gone).
 // A Chrome update fires onInstalled too ('chrome_update'), and clears nothing:
 // it rotates nothing either.
@@ -1076,8 +1056,8 @@ async function summary(db: ShimStore, shim: InstalledShim, vaultLocked: boolean)
     hosts: [...(shim.spec.match?.hosts ?? [])],
     installedAt: shim.installedAt,
     ruleCount: (shim.spec.rules ?? []).length,
-    // A vault shim runs only in its own user-script world: never in declarative mode.
-    needsFullMode: !fitsMode(shim) || (isVaultShim(shim) && modeNow !== 'full'),
+    // A private-world shim runs only with user scripts enabled.
+    needsFullMode: !fitsMode(shim) || (hasOwnWorld(shim) && modeNow !== 'full'),
     version: specVersion(shim.spec),
     review,
     ...(typeof shim.spec.description === 'string' && shim.spec.description.trim() ? { description: shim.spec.description.trim() } : {}),
@@ -1088,7 +1068,9 @@ async function summary(db: ShimStore, shim: InstalledShim, vaultLocked: boolean)
       const need = setupNeed(shim.spec, await db.settings.get(shim.id), await secretPresenceFor(shim));
       return { needsSetup: need !== null, setupNeed: need };
     })()),
-    ...(isVaultShim(shim) ? { vault: { overlapping: vaultState?.refused[shim.id] ?? null } } : {}),
+    // `vault` predates ordinary handler isolation; it now describes every
+    // shim whose authenticated world is subject to Chrome's per-page cap.
+    ...(hasOwnWorld(shim) ? { vault: { overlapping: vaultState?.refused[shim.id] ?? null } } : {}),
   };
 }
 
@@ -1378,7 +1360,8 @@ async function bundleFor(page: { hostname: string; port: string; pathname: strin
   const shims = await db.listShims();
   const out: BundledShim[] = [];
   for (const shim of shims) {
-    // The default world gets every shim but the vault shims; a vault world its own shim alone.
+    // The isolated runtime gets declarative-only shims; an authenticated
+    // private world gets exactly the shim its token names.
     if (!mayActFor(shim, principal)) continue;
     if (!(await runsOn(shim, page, capabilities, at))) continue;
     // Handler source goes only where it compiles: the user-script world, in full mode.
@@ -1401,8 +1384,8 @@ async function bundleFor(page: { hostname: string; port: string; pathname: strin
 
 async function handle(msg: ToWorker, from: SenderContext, world: RuntimeWorld, principal: Principal): Promise<WorkerAnswer> {
   if (!allowedFrom(msg.type, from)) return { ok: false, error: 'not from a sender this message is answered for' };
-  // A vault world sends runtime messages only; everything else is the default principal's.
-  if (principal.kind === 'vault' && from.kind !== 'content') return { ok: false, error: 'not from a sender this message is answered for' };
+  // A private world sends runtime messages only; everything else is the default principal's.
+  if (principal.kind === 'shim' && from.kind !== 'content') return { ok: false, error: 'not from a sender this message is answered for' };
   await vaultReady;
   // Every message is a moment the mode may have flipped since the last look.
   await reconcileMode();
@@ -1456,8 +1439,8 @@ async function handle(msg: ToWorker, from: SenderContext, world: RuntimeWorld, p
       if (!capabilities.apiMembers.includes('fetch')) return { ok: false, error: 'api.fetch runs only with user scripts on' };
       const secrets = typeof msg.opts === 'object' && msg.opts !== null ? (msg.opts as { secrets?: unknown }).secrets : undefined;
       if (secrets !== undefined) {
-        // A secret goes only from the shim's own world, with the vault on.
-        if (!vaultOn() || capabilities.secretSettings !== 'declared' || principal.kind !== 'vault' || principal.shimId !== shim.id) {
+        // A secret goes only from the secret-bearing shim's own world, with the vault on.
+        if (!vaultOn() || !isVaultShim(shim) || capabilities.secretSettings !== 'declared' || principal.kind !== 'shim' || principal.shimId !== shim.id) {
           return { ok: true, value: { ok: false, error: 'secret settings are not available here' } };
         }
         const value = await runCredentialFetch({ shimId: shim.id, tabId: page.tabId, documentId: page.documentId, url: msg.url, opts: msg.opts }, credentialDeps, credentialBudget);
@@ -1506,7 +1489,7 @@ async function handle(msg: ToWorker, from: SenderContext, world: RuntimeWorld, p
       const undoable: RemovingShim[] = all.flatMap((shim) => {
         const entry = removing[shim.id];
         if (!entry || entry.finalizing || entry.at + REMOVE_UNDO_MS <= now) return [];
-        return [{ id: shim.id, name: shim.name, hosts: [...(shim.spec.match?.hosts ?? [])], vault: isVaultShim(shim), until: entry.at + REMOVE_UNDO_MS }];
+        return [{ id: shim.id, name: shim.name, hosts: [...(shim.spec.match?.hosts ?? [])], vault: hasOwnWorld(shim), until: entry.at + REMOVE_UNDO_MS }];
       });
       return { ok: true, mode: modeNow, shims: summaries, removing: undoable };
     }
@@ -1545,8 +1528,8 @@ async function handle(msg: ToWorker, from: SenderContext, world: RuntimeWorld, p
         for (const state of await db.ruleState.listForShim(shim.id)) {
           if (state.quarantine || state.capture) await db.ruleState.put({ ...state, quarantine: undefined, capture: undefined });
         }
-        // A restore can add or drop a secret: the registrations follow
-        // (a new vault world comes with the next load).
+        // A restore can add or drop handlers or a secret: the registrations
+        // follow (a new private world comes with the next load).
         await syncRegistrations();
         await refreshOpenTabs(patternsFor(shim));
         return { ok: true };
@@ -1576,8 +1559,9 @@ async function handle(msg: ToWorker, from: SenderContext, world: RuntimeWorld, p
       const shim = await db.getShim(msg.id);
       if (!shim) return { ok: false, error: 'No such shim.' };
       await db.setEnabled(msg.id, msg.enabled);
-      // Enabling a vault shim gives it a new registration and token; its world comes with the next load.
-      if (msg.enabled && isVaultShim(shim)) requestVaultRotation([shim.id]);
+      // Enabling a private-world shim gives it a new registration and token;
+      // its world comes with the next load.
+      if (msg.enabled && hasOwnWorld(shim)) requestVaultRotation([shim.id]);
       await syncRegistrations();
       await refreshOpenTabs(patternsFor(shim));
       return { ok: true };
@@ -1626,7 +1610,7 @@ async function handle(msg: ToWorker, from: SenderContext, world: RuntimeWorld, p
       if (!pending || !shim) return { ok: false, error: 'It was already removed.' };
       if (pending.wasEnabled) {
         await db.setEnabled(shim.id, true);
-        if (isVaultShim(shim)) requestVaultRotation([shim.id]);
+        if (hasOwnWorld(shim)) requestVaultRotation([shim.id]);
         await syncRegistrations();
         await refreshOpenTabs(patternsFor(shim));
       }
@@ -1767,15 +1751,15 @@ function waitForPort(tabId: number, ms: number, wanted: (record: RuntimeRecord) 
 }
 
 /**
- * Which runtime on a page a nudge about `shimId` is for: a vault shim's own
- * world, or the default world for every other shim (a preview's id
+ * Which runtime on a page a nudge about `shimId` is for: a private shim's own
+ * world, or the isolated default runtime for every other shim (a preview's id
  * included). With no shim, every runtime there.
  */
 async function nudgeTarget(shimId: string | undefined): Promise<(record: RuntimeRecord) => boolean> {
   if (shimId === undefined) return () => true;
   await vaultReady;
   const shim = shimId.includes(':') ? undefined : await (await store()).getShim(shimId);
-  if (shim && isVaultShim(shim)) return (r) => r.principal.kind === 'vault' && r.principal.shimId === shim.id;
+  if (shim && hasOwnWorld(shim)) return (r) => r.principal.kind === 'shim' && r.principal.shimId === shim.id;
   return isDefaultRecord;
 }
 
@@ -1796,9 +1780,11 @@ async function runtimeExpected(tabId: number, wanted: (record: RuntimeRecord) =>
     // the document loaded with: a page-limited shim counts as running, and a
     // nudge that finds no runtime times out (a hold not taken), never "none there".
     if (!(await runsOn(shim, page, capabilities, ANY_PAGE))) continue;
-    // The shim's runtime is the one wanted: its own world for a vault shim, the default world otherwise.
-    const principal: Principal = isVaultShim(shim) ? { kind: 'vault', shimId: shim.id, generation: vaultGeneration(shim.id) ?? -1 } : DEFAULT_PRINCIPAL;
-    if (wanted({ tabId, world: 'user-script', principal })) return true;
+    // The shim's runtime is its authenticated user-script world, or the
+    // isolated declarative runtime otherwise.
+    const own = hasOwnWorld(shim);
+    const principal: Principal = own ? { kind: 'shim', shimId: shim.id, generation: worldGeneration(shim.id) ?? -1 } : DEFAULT_PRINCIPAL;
+    if (wanted({ tabId, world: own ? 'user-script' : 'isolated', principal })) return true;
   }
   return false;
 }
@@ -1855,7 +1841,7 @@ async function nudgeTab(
       for (const port of ports) post(port, stamped);
       return;
     }
-    // No port: an isolated-world runtime of the default world, if one is there, answers the message.
+    // No port: an isolated declarative runtime, if one is there, answers the message.
     if (!wanted({ tabId, world: 'isolated', principal: DEFAULT_PRINCIPAL })) { settle(expected ? 'timed-out' : 'no-runtime'); return; }
     chrome.tabs.sendMessage(tabId, stamped).then(() => settle('acked'), () => settle(expected ? 'timed-out' : 'no-runtime'));
   });
@@ -2261,8 +2247,8 @@ const sessions = createSessions({
   vault: () => vaultOn(),
   chained,
   syncTab: syncTabForVersion,
-  // A commit can add or drop a secret: the registrations follow (a new
-  // vault world comes with the next load), then the open pages look again.
+  // A commit can add or drop handlers or a secret: the registrations follow
+  // (a new private world comes with the next load), then open pages look again.
   refreshTabs: async (shim) => {
     await syncRegistrations();
     await refreshOpenTabs(patternsFor(shim));
