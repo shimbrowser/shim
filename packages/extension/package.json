@@ -1,6 +1,6 @@
 {
   "name": "@shimbrowser/extension",
-  "version": "0.9.0",
+  "version": "0.9.1",
   "private": true,
   "description": "Shim for Chrome: runs shims authored in the Shim browser or with Claude Code inside your own Chrome, as an extension.",
   "license": "Apache-2.0",
@@ -20,7 +20,7 @@
     "@radix-ui/react-select": "2.4.4",
     "@radix-ui/react-slot": "1.5.3",
     "@radix-ui/react-switch": "1.4.4",
-    "@shimbrowser/core": "0.9.0",
+    "@shimbrowser/core": "0.9.1",
     "@tailwindcss/node": "4.3.5",
     "@tailwindcss/oxide": "4.3.5",
     "@types/chrome": "0.3.10",
