@@ -1,13 +1,12 @@
-// Vault shims in their own worlds (vault.ts, vault-sync.ts, the worker's
-// principals), in the built extension in a real Chromium with user scripts
-// allowed. No secret is installable on Chrome yet, so shims are
-// given worlds through the worker's harness flag, which still preflights them.
+// Handler shims in their own authenticated worlds (vault.ts, vault-sync.ts,
+// the worker's principals), in the built extension in a real Chromium with
+// user scripts allowed. The same path also isolates secret-bearing shims.
 //
-// Covers: the registrations (the default world's leave vault shims out; each
-// vault shim gets `shimv:` in its own world), JS isolation between the default
-// world and two vault worlds, a malicious default-world script that cannot
-// read or forge a vault shim's storage, settings, fetch, events, bundle or
-// port, a vault token that answers only for its own shim, a forged token and
+// Covers: every executable shim gets a `shimv:` registration in its own world,
+// JS isolation between three ordinary handler shims, a malicious handler that
+// cannot downgrade to the tokenless principal or read and forge another shim's
+// storage, settings, fetch, events, bundle or port, a token that answers only
+// for its own shim, a forged token and
 // a silent port refused, fresh-document-only boot (a vault world is never
 // injected into an open page; it comes with the next load), token rotation
 // (the old document's world torn down, the old token refused, the next load
@@ -110,27 +109,24 @@ async function main(): Promise<void> {
     return /"token":"([A-Za-z0-9_-]+)"/.exec(code)?.[1] ?? '';
   };
   const send = (page: Page, msg: Record<string, unknown>): Promise<{ ok: boolean; error?: string; shims?: { id: string }[]; value?: unknown }> =>
-    inWorld(page, `chrome.runtime.sendMessage(${JSON.stringify(msg)})`);
+    inWorld(page, `chrome.runtime.sendMessage(${JSON.stringify(msg)})`, `v-${PLAIN}`);
 
   const p1 = await ctx.newPage();
   await p1.goto(`${origin}/settings-fixture`);
   console.log('before any vault world:');
   {
     const b = await settle(() => badges(p1), (x) => x.length === 3);
-    check('all three shims run in the default world', b.length === 3, b);
+    check('all three handler shims run in authenticated private worlds', b.length === 3, b);
   }
 
-  console.log('two shims given worlds of their own:');
-  await hosts('setVaultTestWorlds', [A, B]);
+  console.log('each executable shim has a world of its own:');
   {
     const s = await vstate();
-    check('each has a registration at generation 1, idle', s.phase === 'idle' && s.generations[A] === 1 && s.generations[B] === 1, s);
+    check('each has a registration at generation 1, idle', s.phase === 'idle' && s.generations[A] === 1 && s.generations[B] === 1 && s.generations[PLAIN] === 1, s);
     const regs = await userScripts();
     const vaultA = regs.find((r) => r.id === `shimv:${A}`);
-    check('a vault registration runs in the shim\'s own world: one code entry (the engine, then the runtime)', vaultA?.worldId === `v-${A}` && vaultA.js?.length === 1 && typeof vaultA.js[0]?.code === 'string', vaultA?.worldId);
-    check('the default world\'s registrations leave the vault shims out', regs.filter((r) => r.id.startsWith('shim:')).map((r) => r.id).join() === `shim:${PLAIN}`, regs.map((r) => r.id));
-    const b = await settle(() => badges(p1), (x) => x.length === 1);
-    check('on the page already open, the vault shims stop and are not injected (no world into an open document)', b.join() === 'plain:plain', b);
+    check('a private registration runs in the shim\'s own world: one code entry (the engine, then the runtime)', vaultA?.worldId === `v-${A}` && vaultA.js?.length === 1 && typeof vaultA.js[0]?.code === 'string', vaultA?.worldId);
+    check('no executable shim is registered in the shared default user-script world', regs.filter((r) => r.id.startsWith('shim:')).length === 0 && regs.filter((r) => r.id.startsWith('shimv:')).length === 3, regs.map((r) => r.id));
   }
 
   const p2 = await ctx.newPage();
@@ -138,47 +134,57 @@ async function main(): Promise<void> {
   console.log('a fresh document:');
   {
     const b = await settle(() => badges(p2), (x) => x.length === 3);
-    check('all three run: the vault shims each in its own world', [...b].sort().join() === 'A:A,B:B,plain:plain', b);
-    check('the default world sees neither vault world\'s globals', (await inWorld<string>(p2, 'String(globalThis.__vaultMark)')) === 'plain');
-    check('vault A\'s world holds its own', (await inWorld<string>(p2, 'String(globalThis.__vaultMark)', `v-${A}`)) === 'A');
-    check('vault B\'s world holds its own', (await inWorld<string>(p2, 'String(globalThis.__vaultMark)', `v-${B}`)) === 'B');
-    check('a vault world\'s runtime takes no runtime mark (the default runtime keeps it)', (await p2.evaluate(() => document.documentElement.hasAttribute('data-shim-runtime'))));
+    check('all three run, each in its own world', [...b].sort().join() === 'A:A,B:B,plain:plain', b);
+    check('the default user-script world sees none of their globals', (await inWorld<string>(p2, 'String(globalThis.__vaultMark)')) === 'undefined');
+    check('A\'s world holds its own', (await inWorld<string>(p2, 'String(globalThis.__vaultMark)', `v-${A}`)) === 'A');
+    check('B\'s world holds its own', (await inWorld<string>(p2, 'String(globalThis.__vaultMark)', `v-${B}`)) === 'B');
+    check('plain\'s world holds its own', (await inWorld<string>(p2, 'String(globalThis.__vaultMark)', `v-${PLAIN}`)) === 'plain');
+    check('private runtimes take no shared runtime mark', !(await p2.evaluate(() => document.documentElement.hasAttribute('data-shim-runtime'))));
   }
 
-  console.log('a malicious default-world script:');
+  const tokenPlain = await tokenOf(PLAIN);
+  console.log('a malicious ordinary handler:');
   {
     const storageA = await send(p2, { type: 'storage', method: 'get', shimId: A, key: 'k' });
-    check('cannot read a vault shim\'s storage', storageA.ok === false && storageA.error === 'not a shim of this page', storageA);
-    const setA = await send(p2, { type: 'storage', method: 'set', shimId: A, key: 'k', value: 'forged' });
+    check('a tokenless raw message is refused rather than downgraded', storageA.ok === false && storageA.error === 'stale-token', storageA);
+    const setA = await send(p2, { type: 'storage', method: 'set', shimId: A, key: 'k', value: 'forged', auth: tokenPlain });
     check('nor write it', setA.ok === false, setA);
-    const settingsA = await send(p2, { type: 'settings', method: 'getAll', shimId: A });
+    const settingsA = await send(p2, { type: 'settings', method: 'getAll', shimId: A, auth: tokenPlain });
     check('nor read its settings', settingsA.ok === false, settingsA);
-    const fetchA = await send(p2, { type: 'fetch', shimId: A, url: `${origin}/fixture-data.json` });
+    const fetchA = await send(p2, { type: 'fetch', shimId: A, url: `${origin}/fixture-data.json`, auth: tokenPlain });
     check('nor fetch as it', fetchA.ok === false, fetchA);
-    const eventA = await send(p2, { type: 'event', shimId: A, kind: 'rule-status', payload: { ruleId: 'badge', matched: 1, path: '/' } });
+    const eventA = await send(p2, { type: 'event', shimId: A, kind: 'rule-status', payload: { ruleId: 'badge', matched: 1, path: '/' }, auth: tokenPlain });
     check('nor report its events', eventA.ok === false, eventA);
-    const bundle = await send(p2, { type: 'bundle' });
-    check('its bundle lists no vault shim (and so no vault handler source)', bundle.ok === true && (bundle.shims ?? []).map((x) => x.id).join() === PLAIN, bundle.shims?.map((x) => x.id));
-    const plain = await send(p2, { type: 'storage', method: 'get', shimId: PLAIN, key: 'k' });
-    check('control: the default world still reaches a default-world shim', plain.ok === true && plain.value === 'plain', plain);
+    const bundle = await send(p2, { type: 'bundle', auth: tokenPlain });
+    check('its authenticated bundle lists only its own shim and handler source', bundle.ok === true && (bundle.shims ?? []).map((x) => x.id).join() === PLAIN, bundle.shims?.map((x) => x.id));
+    const plain = await send(p2, { type: 'storage', method: 'get', shimId: PLAIN, key: 'k', auth: tokenPlain });
+    check('control: its current token still reaches its own storage', plain.ok === true && plain.value === 'plain', plain);
     const forged = await send(p2, { type: 'storage', method: 'get', shimId: A, key: 'k', auth: 'x'.repeat(43) });
     check('a forged token is refused as stale, never read as the default world', forged.ok === false && forged.error === 'stale-token', forged);
     const forgedPlain = await send(p2, { type: 'storage', method: 'get', shimId: PLAIN, key: 'k', auth: 'x'.repeat(43) });
-    check('even for a default-world shim', forgedPlain.ok === false && forgedPlain.error === 'stale-token', forgedPlain);
+    check('even when the body names the attacker shim', forgedPlain.ok === false && forgedPlain.error === 'stale-token', forgedPlain);
     const portForged = await inWorld<string>(p2, `new Promise((resolve) => {
       const port = chrome.runtime.connect({ name: 'shim-runtime' });
       const timer = setTimeout(() => resolve('open'), 2500);
       port.onMessage.addListener((m) => { clearTimeout(timer); resolve('heard:' + JSON.stringify(m)); });
       port.onDisconnect.addListener(() => { clearTimeout(timer); resolve('closed'); });
       port.postMessage({ type: 'auth', token: ${JSON.stringify('y'.repeat(43))} });
-    })`);
+    })`, `v-${PLAIN}`);
     check('a port that offers a forged token is closed unanswered', portForged === 'closed', portForged);
+    const portDowngrade = await inWorld<string>(p2, `new Promise((resolve) => {
+      const port = chrome.runtime.connect({ name: 'shim-runtime' });
+      const timer = setTimeout(() => resolve('open'), 2500);
+      port.onMessage.addListener((m) => { clearTimeout(timer); resolve('heard:' + JSON.stringify(m)); });
+      port.onDisconnect.addListener(() => { clearTimeout(timer); resolve('closed'); });
+      port.postMessage({ type: 'hello' });
+    })`, `v-${PLAIN}`);
+    check('a private-world port cannot downgrade itself with an isolated hello', portDowngrade === 'closed', portDowngrade);
     const portSilent = await inWorld<string>(p2, `new Promise((resolve) => {
       const port = chrome.runtime.connect({ name: 'shim-runtime' });
       port.onMessage.addListener((m) => resolve('heard:' + JSON.stringify(m)));
       port.onDisconnect.addListener(() => resolve('closed'));
       setTimeout(() => resolve('silent'), 4500);
-    })`);
+    })`, `v-${PLAIN}`);
     check('a port that says nothing hears nothing and is closed', portSilent === 'closed', portSilent);
   }
 
@@ -191,19 +197,18 @@ async function main(): Promise<void> {
     const crossVault = await send(p2, { type: 'storage', method: 'get', shimId: B, key: 'k', auth: tokenA1 });
     check('but not B\'s', crossVault.ok === false, crossVault);
     const crossDefault = await send(p2, { type: 'storage', method: 'get', shimId: PLAIN, key: 'k', auth: tokenA1 });
-    check('nor a default-world shim\'s', crossDefault.ok === false, crossDefault);
+    check('nor an ordinary sibling shim\'s', crossDefault.ok === false, crossDefault);
     const bundleA = await send(p2, { type: 'bundle', auth: tokenA1 });
     check('and its bundle is A alone', bundleA.ok === true && (bundleA.shims ?? []).map((x) => x.id).join() === A, bundleA.shims?.map((x) => x.id));
     const page = await send(p2, { type: 'shims.list', auth: tokenA1 });
     check('a vault token sends no page message', page.ok === false, page);
   }
 
-  console.log('a session previewing a vault shim:');
+  console.log('a session previewing an ordinary private-world shim:');
   {
     // The preview's inline handler reads the shim's storage, then mounts what it read.
     const peek = `async function peek({ anchor, api }) {
   const read = await api.storage.get('k');
-  await api.storage.set('k', 'session');
   const el = document.createElement('span');
   el.className = 'vw-peek';
   el.textContent = 'peek:' + String(read);
@@ -219,16 +224,16 @@ async function main(): Promise<void> {
     const peeks = (): Promise<string[]> => p2.evaluate(() => [...document.querySelectorAll('.vw-peek')].map((e) => e.textContent ?? ''));
     host.applyPreview(previewFor(A, 'preview:vault:badge'));
     const up = await settle(async () => ({ peeks: await peeks(), badges: await badges(p2) }), (v) => v.peeks.length === 1 && !v.badges.includes('A:A'));
-    check('the hold reaches the vault shim\'s own world: its committed rule goes down under the preview', up.peeks.length === 1 && !up.badges.includes('A:A') && up.badges.includes('B:B'), up);
-    check('the preview reads the session\'s scratch storage, never the vault shim\'s saved rows', up.peeks[0] === 'peek:null', up.peeks);
+    check('the hold reaches the shim\'s own world: its committed rule goes down under the preview', up.peeks.length === 1 && !up.badges.includes('A:A') && up.badges.includes('B:B'), up);
+    check('an ordinary shim preview keeps its legitimate saved-storage behavior', up.peeks[0] === 'peek:A', up.peeks);
     host.removePreview('preview:vault:badge');
     const down = await settle(() => badges(p2), (b) => b.includes('A:A'));
     check('removing the preview brings the committed rule back in its world', down.includes('A:A'), down);
     const own = await send(p2, { type: 'storage', method: 'get', shimId: A, key: 'k', auth: tokenA1 });
-    check('and the vault shim\'s saved value is untouched by the preview\'s write', own.ok === true && own.value === 'A', own);
+    check('and the shim\'s saved value remains available after the preview', own.ok === true && own.value === 'A', own);
     host.applyPreview(previewFor(PLAIN, 'preview:plain:badge'));
     const plainUp = await settle(peeks, (v) => v.length === 1);
-    check('control: a default-world shim\'s preview reads its saved rows', plainUp[0] === 'peek:plain', plainUp);
+    check('control: another private-world shim\'s preview reads its saved rows', plainUp[0] === 'peek:plain', plainUp);
     host.removePreview('preview:plain:badge');
     await settle(() => badges(p2), (b) => b.includes('plain:plain'));
     await host.stop();
@@ -251,7 +256,7 @@ async function main(): Promise<void> {
     check('the next load runs A again, with the new token', [...back].sort().join() === 'A:A,B:B,plain:plain', back);
   }
 
-  console.log('disable and enable a vault shim:');
+  console.log('disable and enable a private-world shim:');
   {
     await ask({ type: 'shims.setEnabled', id: A, enabled: false });
     const off = await settle(() => badges(p2), (x) => !x.includes('A:A'));
@@ -262,7 +267,7 @@ async function main(): Promise<void> {
     await popup.click(`${rowOf('Vault A')} [role=switch]`);
     await popup.waitForSelector('[role=status]:has-text("Reload to apply")');
     const hint = (await popup.textContent('[role=status]:has-text("Reload to apply")')) ?? '';
-    check('the popup says a vault shim starts with the next page load, and offers the reload', hint.includes('Shims that keep secrets start with the next page load.') && hint.includes('Reload 127.0.0.1'), hint);
+    check('the popup says a private-world shim starts with the next page load, and offers the reload', hint.includes('Shims that run code or keep secrets start with the next page load.') && hint.includes('Reload 127.0.0.1'), hint);
     await popup.close();
     await sleep(1500);
     const still = await badges(p2);
@@ -275,29 +280,27 @@ async function main(): Promise<void> {
 
   console.log('admission at the per-page cap:');
   {
-    const extra = ['C', 'D', 'E', 'F', 'G', 'H', 'I'];
+    const extra = ['C', 'D', 'E', 'F', 'G', 'H'];
     for (const tag of extra) await installAll(fileFor(tag));
-    const ids: string[] = [A, B];
+    const ids: string[] = [A, B, PLAIN];
     for (const tag of extra) ids.push(await idOf(`Vault ${tag}`));
-    await hosts('setVaultTestWorlds', ids);
     const s = await vstate();
     const last = ids[ids.length - 1] ?? '';
-    check('8 vault shims on one host are registered', s.scripts.length === 8 && !s.scripts.includes(`shimv:${last}`), s.scripts.length);
+    check('8 private worlds on one host are registered', s.scripts.length === 8 && !s.scripts.includes(`shimv:${last}`), s.scripts.length);
     check('the 9th is refused, naming the 8 it overlaps', (s.refused[last] ?? []).length === 8 && (s.refused[last] ?? [])[0] === 'Vault A', s.refused);
     const summary = (await list()).find((x) => x.id === last);
     check('the popup is told why', summary?.vault?.overlapping?.length === 8, summary?.vault);
     const p3 = await ctx.newPage();
     await p3.goto(`${origin}/settings-fixture`);
-    const b = await settle(() => badges(p3), (x) => x.length === 9);
-    check('a page runs the 8 admitted vault shims and the default-world one, not the 9th', b.length === 9 && !b.includes('I:I'), b);
+    const b = await settle(() => badges(p3), (x) => x.length === 8);
+    check('a page runs the 8 admitted private shims, not the 9th', b.length === 8 && !b.includes('H:H'), b);
     const popup = await popupOver(ctx, extId, p3);
-    const row = (await popup.textContent(rowOf('Vault I'))) ?? '';
-    check('the popup over the page says why the 9th isn\'t running', (await popup.getAttribute(rowOf('Vault I'), 'data-status')) === 'blocked' && row.includes('too many shims that keep secrets'), row);
+    const row = (await popup.textContent(rowOf('Vault H'))) ?? '';
+    check('the popup over the page says why the 9th isn\'t running', (await popup.getAttribute(rowOf('Vault H'), 'data-status')) === 'blocked' && row.includes('too many shims that run code'), row);
     await popup.close();
     await p3.close();
-    await hosts('setVaultTestWorlds', [A, B]);
     for (const tag of extra) await ask({ type: 'shims.uninstall', id: await idOf(`Vault ${tag}`) });
-    check('back to two vault registrations', (await vstate()).scripts.length === 2);
+    check('back to three private registrations', (await vstate()).scripts.length === 3);
   }
 
   console.log('an interrupted reconcile:');
@@ -308,17 +311,17 @@ async function main(): Promise<void> {
     const before = await vstate();
     await hosts('interruptVault');
     const live = await send(p2, { type: 'storage', method: 'get', shimId: B, key: 'k', auth: tokenB });
-    check('while the accounting is unknown, no vault token is honored', live.ok === false && live.error === 'stale-token', live);
+    check('while the accounting is unknown, no private-world token is honored', live.ok === false && live.error === 'stale-token', live);
     const p4 = await ctx.newPage();
     await p4.goto(`${origin}/settings-fixture`);
-    const during = await settle(() => badges(p4), (x) => x.includes('plain:plain'));
+    const during = await settle(() => badges(p4), (x) => x.length === 0);
     await sleep(1000);
     const after = await badges(p4);
-    check('a page loaded meanwhile runs no vault shim (fail closed), the default-world one still', during.includes('plain:plain') && !after.includes('A:A') && !after.includes('B:B'), after);
+    check('a page loaded meanwhile runs no private shim (fail closed)', during.length === 0 && after.length === 0, after);
     await p4.close();
     await hosts('recoverVault');
     const s = await vstate();
-    check('the next sync recovers: idle, every vault shim at a new generation', s.phase === 'idle' && (s.generations[A] ?? 0) > (before.generations[A] ?? 0) && (s.generations[B] ?? 0) > (before.generations[B] ?? 0), { before: before.generations, after: s.generations });
+    check('the next sync recovers: idle, every private shim at a new generation', s.phase === 'idle' && (s.generations[A] ?? 0) > (before.generations[A] ?? 0) && (s.generations[B] ?? 0) > (before.generations[B] ?? 0) && (s.generations[PLAIN] ?? 0) > (before.generations[PLAIN] ?? 0), { before: before.generations, after: s.generations });
     const old = await send(p2, { type: 'storage', method: 'get', shimId: B, key: 'k', auth: tokenB });
     check('no token from before the interruption is honored', old.ok === false && old.error === 'stale-token', old);
     const torn = await settle(() => badges(p2), (x) => !x.includes('B:B'));

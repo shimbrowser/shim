@@ -96,7 +96,7 @@ export function ShimPage({ shim, go, reload, onRemoved }: { shim: ShimSummary; g
         )}
         {!shim.needsFullMode && shim.vault?.overlapping && (
           <Callout icon="warning" title="Not running here">
-            Too many shims that keep secrets would run on the same pages. It overlaps {shim.vault.overlapping.join(', ')}.
+            Too many shims that run code would need private worlds on the same pages. It overlaps {shim.vault.overlapping.join(', ')}.
           </Callout>
         )}
         {status.bucket === 'setup' && (

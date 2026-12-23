@@ -5,9 +5,10 @@
 // worker takes the sender's host and origin from the sender Chrome attaches
 // (sender.ts), and answers each type only to the kind of sender it expects.
 //
-// A runtime in the user-script world (full mode) sends the same messages;
-// they arrive on the worker's onUserScriptMessage. It cannot receive one,
-// so it holds a port (RUNTIME_PORT) the worker nudges instead.
+// A runtime in an authenticated private user-script world sends the same
+// messages with its token; they arrive on the worker's onUserScriptMessage.
+// It cannot receive one, so it holds a token-authenticated port
+// (RUNTIME_PORT) the worker nudges instead.
 
 import type { Spec } from '@shimbrowser/core/types';
 import type { PreparedInstall, InstallProvenance } from './install';
@@ -199,10 +200,10 @@ export interface ShimSummary {
   /** What that setup is: a secret (its API key) or another setting. */
   setupNeed: 'key' | 'settings' | null;
   /**
-   * A vault shim (it declares a secret) runs in a world of its own, which
-   * only a page load creates: changes reach open pages when they reload.
-   * `overlapping` names the shims it was refused beside (too many vault
-   * shims could run on one page), or null when it was admitted.
+   * A shim that runs handlers or declares a secret has an authenticated world
+   * of its own, which only a page load creates. `overlapping` names the shims
+   * it was refused beside when Chrome's per-page world cap would be exceeded,
+   * or null when it was admitted. The legacy field name is kept for the UI.
    */
   vault?: { overlapping: string[] | null };
   /** A shim that sends a secret, held back while the vault is locked. */
@@ -254,7 +255,7 @@ export interface RemovingShim {
   id: string;
   name: string;
   hosts: string[];
-  /** It keeps secrets: undoing it starts it only with the next page load. */
+  /** It needs a private world: undoing it starts it only with the next page load. */
   vault: boolean;
   until: number;
 }
@@ -324,14 +325,14 @@ export const SESSION_CLOSE_EVENT = 'shim-core:session-closed';
 export const RUNTIME_PORT = 'shim-runtime';
 
 /**
- * The error a vault world's message gets when its token is not its shim's
+ * The error a private world's message gets when its token is not its shim's
  * current one (rotated, revoked, or the worker's accounting interrupted):
  * the runtime tears down, and the next load boots with the new token.
  */
 export const STALE_TOKEN = 'stale-token';
 
 /**
- * The token a vault world's runtime adds to every message (`auth`). The
+ * The token a private world's runtime adds to every message (`auth`). The
  * worker takes it off before the message is narrowed and answered; it is
  * never echoed, logged or stored with the message.
  */
@@ -346,9 +347,9 @@ export function splitAuth(msg: object): { auth: unknown; rest: Record<string, un
  * can have taken something the survivor shares; and the ack of a hold.
  */
 export type FromRuntime =
-  /** The first message on a default-world (or isolated-world) runtime's port: nothing is sent to the port before it. */
+  /** The first message on an isolated declarative runtime's port: nothing is sent before it. */
   | { type: 'hello' }
-  /** The first message on a vault world's port: its token (vault.ts). Refused, the port is closed. */
+  /** The first message on a private world's port: its token (vault.ts). Refused, the port is closed. */
   | { type: 'auth'; token: string }
   | { type: 'retiring'; booted: boolean }
   /**

@@ -4,9 +4,9 @@
 // browser cannot run is refused up front with the reason, never silently
 // different.
 //
-// Full mode: the engine runs in a user-script world that permits eval, so
-// handler source compiles there and rules with handlers run. Declarative
-// mode: the engine runs as an ordinary content script, nothing compiles, and
+// Full mode: each handler shim's engine runs in a private user-script world
+// that permits eval, so handler source compiles there and rules with handlers
+// run. Declarative mode: the engine runs as an ordinary content script, nothing compiles, and
 // only the declarative kinds run. A kind, member or feature enters a
 // constant only with a passing conformance case on this host.
 
@@ -53,7 +53,7 @@ export const EXTENSION_DECLARATIVE_CAPABILITIES: PageHostCapabilities = Object.f
 });
 
 /**
- * Full mode: the user-script world, handlers compiled there. `script` and
+ * Full mode: authenticated private user-script worlds, handlers compiled there. `script` and
  * `replace-root` run; `mount-route` needs the route registry the Shim
  * browser keeps in main, so it stays out. A handler gets the core members,
  * `api.storage`, and the host extras listed here: `api.settings` (values

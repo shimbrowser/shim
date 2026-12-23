@@ -1,9 +1,9 @@
-// The vault registrations and their tokens, kept in step (vault.ts has the
-// pure parts). One record per admitted vault shim: its registration
+// Authenticated private-world registrations and their tokens, kept in step
+// (vault.ts has the pure parts). One record per admitted shim: its registration
 // generation, the token planted in that generation's world, and the match
 // patterns it was registered for. A token answers for its shim only while it
 // is that shim's current generation; every other token is refused, never
-// read as the default world.
+// read as the default principal.
 //
 // Tokens live in the worker's IndexedDB (the store's prefs), out of every
 // content script's reach: chrome.storage.local is readable by content scripts
@@ -17,7 +17,7 @@
 // before anything is registered again. So a failure leaves fewer worlds and
 // fewer tokens than before, never more.
 //
-// Rotation (a new generation and token) happens when a shim is first
+// Rotation (a new generation and token) happens when a private shim is first
 // admitted, when its patterns change, when its registration is missing from
 // Chrome, and when asked: on install or update (which clear user scripts),
 // on enable, and on a grant change. Not on a browser start (the tabs it
@@ -45,7 +45,7 @@ export interface VaultState {
   phase: 'idle' | 'running';
   /** The last generation each shim was given, kept after it leaves so a later admission never reuses one. */
   generations: Record<string, number>;
-  /** The admitted shims as registered. */
+  /** The admitted private-world shims as registered. */
   records: Record<string, VaultRecord>;
   /** Shims refused at the last admission, with the admitted shims (by name) they overlap. */
   refused: Record<string, string[]>;
@@ -69,7 +69,7 @@ export interface VaultSyncDeps {
 }
 
 export interface VaultSyncRequest {
-  /** The vault shims that should run (enabled, granted, fitting full mode), in list order. */
+  /** The private-world shims that should run (enabled, granted, fitting full mode), in list order. */
   candidates: readonly VaultCandidate[];
   /** Rotate these shims' tokens, or every one. */
   rotate?: 'all' | readonly string[];
@@ -86,7 +86,7 @@ function copyState(s: VaultState): VaultState {
 }
 
 /**
- * Brings the vault registrations and tokens in line with `request`.
+ * Brings the private-world registrations and tokens in line with `request`.
  * Answers the state as saved. Throws when Chrome or the store refuses midway;
  * the state is then left 'running' (with the changed shims' tokens already
  * revoked), and the next call starts from nothing.

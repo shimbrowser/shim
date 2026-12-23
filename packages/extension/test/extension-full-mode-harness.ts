@@ -6,12 +6,12 @@
 // the toggle reloads the extension and Playwright loses the worker across
 // an in-place reload.
 //
-// Covers: the mode read from the API, the registrations as user scripts
-// (none as content scripts), a `script` handler compiled in the user-script
-// world under a strict page CSP, `api.storage` and `api.cleanup` from a
-// handler, `replace-root`, a declarative shim beside it, live changes on an
-// open page over the runtime's port (disable, enable) and by injection into
-// a page with no runtime, site access withheld and granted back, a handler
+// Covers: the mode read from the API, handler shims in authenticated private
+// user-script worlds and declarative-only shims in the isolated world, a
+// `script` handler compiled under a strict page CSP, `api.storage` and
+// `api.cleanup` from a handler, `replace-root`, a declarative shim beside it,
+// live disable and token rotation, reload-only creation of private worlds,
+// site access withheld and granted back, a handler
 // that does not parse refused at install (the sandboxed check), and the
 // toggle flipped off and on again with shims installed: the one that needs
 // full mode stops and says so, the declarative one keeps running, and both
@@ -134,7 +134,7 @@ async function main(): Promise<void> {
   const userScriptsState = (w: Worker): Promise<string> => w.evaluate(() => {
     try { return typeof (chrome as { userScripts?: unknown }).userScripts; } catch { return 'throws'; }
   });
-  const userScripts = (): Promise<{ id: string; world?: string; js?: unknown; matches?: string[] }[]> => worker.evaluate(() => chrome.userScripts.getScripts());
+  const userScripts = (): Promise<{ id: string; world?: string; worldId?: string; js?: Array<{ file?: string; code?: string }>; matches?: string[] }[]> => worker.evaluate(() => chrome.userScripts.getScripts());
   const contentScripts = (): Promise<unknown[]> => worker.evaluate(() => chrome.scripting.getRegisteredContentScripts());
   const strictView = (page: Page): Promise<StrictView> => page.evaluate(() => ({
     ad: getComputedStyle(document.getElementById('strict-ad') as Element).display,
@@ -184,9 +184,10 @@ async function main(): Promise<void> {
     await commit(page);
     await page.close();
     const regs = await userScripts();
-    check('one user script, for the shim\'s host, engine then runtime, in the user-script world',
-      regs.length === 1 && (regs[0]?.id ?? '').startsWith('shim:') && JSON.stringify(regs[0]?.matches) === '["*://127.0.0.1/*"]'
-        && JSON.stringify(regs[0]?.js) === '[{"file":"shim-core.page.js"},{"file":"content.js"}]' && regs[0]?.world === 'USER_SCRIPT', regs);
+    check('one authenticated private user script, for the shim\'s host, with engine and runtime code',
+      regs.length === 1 && (regs[0]?.id ?? '').startsWith('shimv:') && (regs[0]?.worldId ?? '').startsWith('v-')
+        && JSON.stringify(regs[0]?.matches) === '["*://127.0.0.1/*"]' && regs[0]?.js?.length === 1
+        && typeof regs[0]?.js?.[0]?.code === 'string' && regs[0]?.world === 'USER_SCRIPT', regs);
     check('and no content script', (await contentScripts()).length === 0);
   }
 
@@ -212,12 +213,11 @@ async function main(): Promise<void> {
     await exp.close();
   }
 
-  console.log('a second runtime from the other world on the same page:');
+  console.log('the shared declarative runtime beside a private runtime:');
   {
-    // The user-script runtime holds /strict. An isolated-world runtime
-    // injected beside it (a handover and a reconnect crossing) connects,
-    // and the worker retires the one that does not fit the mode: here the
-    // newcomer. The page keeps one runtime, its rules and its stylesheet.
+    // A private handler runtime holds /strict. An isolated declarative runtime
+    // injected beside it has no authority over that shim and runs no imported
+    // source; both can remain without sharing a principal.
     const tabs = await worker.evaluate(() => chrome.tabs.query({ url: '*://127.0.0.1/strict' }).then((t) => t.map((x) => x.id)));
     const tabId = tabs[0];
     check('the strict page is open', typeof tabId === 'number');
@@ -227,14 +227,14 @@ async function main(): Promise<void> {
       await sleep(1500);
       const v = await strictView(strict);
       check('the page keeps the handler shim, the hide and the spec stylesheet', v.badge !== null && v.ad === 'none' && v.outline === 'rgb(0, 128, 0)', v);
-      check('and the holder was not rebooted for a newcomer that never ran (no extra cleanup, no extra visit)', v.cleanups === before.cleanups && v.badge === before.badge, { before, v });
+      check('and the private holder is not rebooted by a declarative runtime with an empty bundle', v.cleanups === before.cleanups && v.badge === before.badge, { before, v });
       const sheets = await strict.evaluate(() => document.querySelectorAll('style[data-shim^="patch-"]').length);
       check('one spec stylesheet', sheets === 1, sheets);
       const isolated = await worker.evaluate(async (id) => {
         const r = await chrome.scripting.executeScript({ target: { tabId: id }, func: () => typeof (globalThis as { __shimForChrome?: unknown }).__shimForChrome });
         return r.map((x) => x.result);
       }, tabId);
-      check('the isolated-world newcomer was retired (no runtime flag there)', isolated[0] === 'undefined', isolated);
+      check('the isolated declarative runtime remains available for trusted declarative shims', isolated[0] === 'object', isolated);
     }
   }
 
@@ -261,13 +261,19 @@ async function main(): Promise<void> {
     check('nothing registered while it is off', (await userScripts()).length === 0);
     await popup.waitForSelector(`${switchOf('Scripted fixture')}[aria-checked="false"]`);
     await popup.click(switchOf('Scripted fixture'));
+    await sleep(500);
+    const waiting = await strictView(strict);
+    check('re-enabling does not inject a private world into an open page', waiting.badge === null && waiting.ad !== 'none', waiting);
+    await Promise.all([strict.reload(), apply.reload()]);
     const on = await strictSettled((v) => v.badge !== null && v.ad === 'none');
-    check('re-enabling starts it again on the open page, the handler compiled again', on.badge === 'visits:3' && on.ad === 'none', on);
+    check('a reload creates the new private world and compiles the handler again', on.badge === 'visits:3' && on.ad === 'none', on);
+    const onApply = await applySettled((v) => v.root === 1);
+    check('the handler shim returns on the other reloaded page too', onApply.root === 1, onApply);
     check('registered again', (await userScripts()).length === 1);
     await popup.close();
   }
 
-  console.log('injection into a page with no runtime (userScripts.execute):');
+  console.log('enabling on a page with no private runtime:');
   {
     const popup = await allShims();
     await popup.waitForSelector(`${switchOf('Scripted fixture')}[aria-checked="true"]`);
@@ -280,15 +286,22 @@ async function main(): Promise<void> {
     const before = await strictView(fresh);
     check('a fresh page loads with no runtime', before.badge === null && before.ad !== 'none', before);
     await popup.click(switchOf('Scripted fixture'));
-    const after = await settle(() => strictView(fresh), (v) => v.badge !== null && v.ad === 'none');
-    check('enabling injects the engine and the runtime into it, no reload', after.badge !== null && after.ad === 'none', after);
+    await sleep(500);
+    const after = await strictView(fresh);
+    check('enabling leaves the open page unchanged because private worlds start at document_start', after.badge === null && after.ad !== 'none', after);
+    await fresh.reload();
+    const loaded = await settle(() => strictView(fresh), (v) => v.badge !== null && v.ad === 'none');
+    check('a reload creates the authenticated world', loaded.badge !== null && loaded.ad === 'none', loaded);
     await popup.waitForSelector(`${switchOf('Scripted fixture')}[aria-checked="true"]`);
     await popup.click(switchOf('Scripted fixture'));
     await settle(() => strictView(fresh), (v) => v.badge === null);
     await popup.waitForSelector(`${switchOf('Scripted fixture')}[aria-checked="false"]`);
     await popup.click(switchOf('Scripted fixture'));
+    await sleep(500);
+    check('a second enable still waits for a reload', (await strictView(fresh)).badge === null);
+    await fresh.reload();
     const again = await settle(() => strictView(fresh), (v) => v.badge !== null);
-    check('a second cycle reuses the first runtime (one engine per document)', again.badge !== null && again.cleanups === 1, again);
+    check('a second reload starts the next authenticated generation', again.badge !== null, again);
     await fresh.close();
     await popup.close();
   }
@@ -299,19 +312,22 @@ async function main(): Promise<void> {
     await apply.goto(`${origin}/apply`);
     const v = await applySettled((v) => v.ad === 'none' && v.root === 1);
     check('both shims apply on the open page', v.ad === 'none' && v.root === 1, v);
-    check('two user scripts', (await userScripts()).length === 2);
+    check('the handler is a private user script and the declarative shim a content script', (await userScripts()).length === 1 && (await contentScripts()).length === 1);
     check('withholding site access answers ok', (await configureExtension(ctx, extId, { hostAccess: 'ON_CLICK' })) === 'ok');
     const gone = await applySettled((v) => v.ad !== 'none' && v.root === 0);
     check('access gone: the open page is torn down over the port', gone.ad !== 'none' && gone.root === 0, gone);
     const dGone = Date.now() + 5000;
-    while (Date.now() < dGone && (await userScripts()).length !== 0) await sleep(100);
-    check('access gone: nothing registered', (await userScripts()).length === 0);
+    while (Date.now() < dGone && ((await userScripts()).length !== 0 || (await contentScripts()).length !== 0)) await sleep(100);
+    check('access gone: nothing registered', (await userScripts()).length === 0 && (await contentScripts()).length === 0);
     check('granting access back answers ok', (await configureExtension(ctx, extId, { hostAccess: 'ON_ALL_SITES' })) === 'ok');
-    const back = await applySettled((v) => v.ad === 'none' && v.root === 1);
-    check('access back: the open page applies again without a reload', back.ad === 'none' && back.root === 1, back);
+    const back = await applySettled((v) => v.ad === 'none');
+    check('access back: the isolated declarative shim applies without a reload, while the private shim waits', back.ad === 'none' && back.root === 0, back);
     const dBack = Date.now() + 5000;
-    while (Date.now() < dBack && (await userScripts()).length !== 2) await sleep(100);
-    check('access back: both registered again', (await userScripts()).length === 2);
+    while (Date.now() < dBack && ((await userScripts()).length !== 1 || (await contentScripts()).length !== 1)) await sleep(100);
+    check('access back: each registration returns in its own world', (await userScripts()).length === 1 && (await contentScripts()).length === 1);
+    await apply.reload();
+    const reloaded = await applySettled((v) => v.ad === 'none' && v.root === 1);
+    check('a reload returns the private handler shim too', reloaded.ad === 'none' && reloaded.root === 1, reloaded);
   }
 
   console.log('a port connection is answered with a sync:');
@@ -319,33 +335,32 @@ async function main(): Promise<void> {
     // The port a runtime holds dies with the worker and reconnects a second
     // later. A change in that gap (access revoked, say, which boots a fresh
     // worker with no port to nudge) must still reach the page, so every
-    // connection starts with a sync: a new port from the user-script world
-    // hears one before it says anything. (The worker cannot be made to die
+    // connection starts with a sync: a new port from the isolated declarative
+    // world hears one before it says anything. (The worker cannot be made to die
     // on cue under Playwright, whose session keeps it alive, so the
     // mechanism is pinned here rather than the gap itself.) A port says
-    // who holds it first (a hello; a vault world's token), and nothing is
+    // who holds it first (a hello; a private world's token), and nothing is
     // posted to it before: a silent one hears nothing and is closed.
     const tabs = await worker.evaluate(() => chrome.tabs.query({ url: '*://127.0.0.1/*' }).then((t) => t.map((x) => x.id)));
     const tabId = tabs[0];
     check('a fixture tab is open', typeof tabId === 'number');
     if (typeof tabId === 'number') {
       const connectAndListen = (hello: boolean): Promise<unknown[]> => worker.evaluate(async ([id, sayHello]) => {
-        const res = await chrome.userScripts.execute({
+        const res = await chrome.scripting.executeScript({
           target: { tabId: id },
-          js: [{
-            code: `new Promise((resolve) => {
+          func: (hello: boolean) => new Promise((resolve) => {
               const port = chrome.runtime.connect({ name: 'shim-runtime' });
               const timer = setTimeout(() => { resolve('nothing'); port.disconnect(); }, 2500);
               port.onMessage.addListener((m) => { clearTimeout(timer); resolve(JSON.stringify(m)); port.disconnect(); });
               port.onDisconnect.addListener(() => { clearTimeout(timer); resolve('closed'); });
-              ${sayHello ? "port.postMessage({ type: 'hello' });" : ''}
-            })`,
-          }],
+              if (hello) port.postMessage({ type: 'hello' });
+            }),
+          args: [sayHello],
         });
         return res.map((x) => x.result);
       }, [tabId, hello] as const);
       const heard = await connectAndListen(true);
-      check('a new port from the user-script world is greeted with a sync once it says hello', heard[0] === '{"type":"sync"}', heard);
+      check('a new port from the isolated world is greeted with a sync once it says hello', heard[0] === '{"type":"sync"}', heard);
       const silent = await connectAndListen(false);
       check('one that says nothing hears nothing', silent[0] === 'nothing' || silent[0] === 'closed', silent);
     }
@@ -368,24 +383,31 @@ async function main(): Promise<void> {
     check('on the other page too, and the handler\'s api.cleanup ran', sGone.badge === null && sGone.cleanups === s0.cleanups + 1, { sGone, before: s0.cleanups });
     check('enabling answers ok', (await setExtensionEnabled(ctx, extId, true)) === 'ok');
     worker = await fresh;
-    const back = await applySettled((v) => v.ad === 'none' && v.root === 1);
-    check('the new instance takes the open page over without a reload', back.ad === 'none' && back.root === 1, back);
-    const sBack = await strictSettled((v) => v.badge !== null && v.ad === 'none');
-    check('and the other page, the handler compiled again', sBack.badge !== null && sBack.ad === 'none', sBack);
-    check('both registered as user scripts in the new instance', (await userScripts()).length === 2 && (await contentScripts()).length === 0);
+    const back = await applySettled((v) => v.ad === 'none');
+    check('the new instance restores the isolated declarative shim without a reload', back.ad === 'none' && back.root === 0, back);
+    const sBack = await strictView(strict);
+    check('private handler worlds wait for the next page load', sBack.badge === null && sBack.ad !== 'none', sBack);
+    check('the handler and declarative shim use separate registration APIs', (await userScripts()).length === 1 && (await contentScripts()).length === 1);
+    await Promise.all([strict.reload(), apply.reload()]);
+    await strictSettled((v) => v.badge !== null && v.ad === 'none');
+    await applySettled((v) => v.ad === 'none' && v.root === 1);
 
     // Back to back, so the old teardown and the new injection overlap.
     const fresh2 = ctx.waitForEvent('serviceworker', { timeout: 15000 });
     await setExtensionEnabled(ctx, extId, false);
     check('enabling again at once answers ok', (await setExtensionEnabled(ctx, extId, true)) === 'ok');
     worker = await fresh2;
+    await sleep(500);
+    check('after a prompt re-enable the private handler still waits for reload', (await strictView(strict)).badge === null);
+    await strict.reload();
     const again = await strictSettled((v) => v.badge !== null && v.ad === 'none');
-    await sleep(1500);
     const kept = await strictView(strict);
-    check('after a prompt re-enable the handler ran, the hide holds and the spec stylesheet survived the old teardown',
+    check('after reload the handler ran, the hide holds and the spec stylesheet survives',
       again.badge !== null && kept.badge !== null && kept.ad === 'none' && kept.outline === 'rgb(0, 128, 0)', { again, kept });
     const sheets = await strict.evaluate(() => document.querySelectorAll('style[data-shim^="patch-"]').length);
     check('one spec stylesheet in the document', sheets === 1, sheets);
+    await apply.reload();
+    await applySettled((v) => v.ad === 'none' && v.root === 1);
   }
 
   console.log('a handler that does not parse:');
@@ -436,45 +458,20 @@ async function main(): Promise<void> {
   console.log('the toggle flipped on again, live:');
   {
     check('allowing user scripts answers ok', (await configureExtension(ctx, extId, { userScriptsAccess: true })) === 'ok');
-    // The handover with a bundle request in flight: the isolated-world
-    // runtime's own request is what makes the worker measure the mode
-    // again, retire it and inject its successor, and its answer arrives
-    // only after. Its bundle answers are held in its world for a while,
-    // then it is nudged: the retired runtime must boot nothing from the
-    // late answer, or the successor's rules would be duplicated and the
-    // old copy deaf to every later change.
+    // The isolated declarative runtime remains the shared runtime in full mode;
+    // executable shims return only in separately authenticated worlds created
+    // by a later page load.
     const declTab = (await worker.evaluate(() => chrome.tabs.query({ url: '*://127.0.0.1/apply?declarative' }).then((t) => t.map((x) => x.id))))[0];
     check('the declarative-mode page is open', typeof declTab === 'number');
     if (typeof declTab === 'number') {
-      const wrapped = await worker.evaluate(async (tabId) => {
-        const r = await chrome.scripting.executeScript({
-          target: { tabId },
-          func: () => {
-            const real = chrome.runtime.sendMessage.bind(chrome.runtime);
-            (chrome.runtime as { sendMessage: unknown }).sendMessage = (msg: { type?: string }) => {
-              const p = real(msg);
-              return msg?.type === 'bundle' ? p.then((a: unknown) => new Promise((r) => setTimeout(() => r(a), 1500))) : p;
-            };
-            return 'wrapped';
-          },
-        });
-        return r.map((x) => x.result);
-      }, declTab);
-      check('its bundle answers are held in its world', wrapped[0] === 'wrapped', wrapped);
       await worker.evaluate((tabId) => chrome.tabs.sendMessage(tabId, { type: 'sync' }), declTab);
-      await sleep(3500);
-      const after = await declarativePage.evaluate(() => ({
-        sheets: document.querySelectorAll('style[data-shim^="patch-"]').length,
-        marks: document.documentElement.getAttribute('data-shim-runtime') !== null,
-        ad: getComputedStyle(document.getElementById('ad') as Element).display,
-        root: document.querySelectorAll('#root-target .fm-root').length,
-      }));
-      check('after the late answer: one runtime holds the document, the handler shim runs, nothing is duplicated', after.marks && after.root === 1 && after.ad === 'none' && after.sheets === 1, after);
+      const after = await settle(() => applyView(declarativePage), (v) => v.ad === 'none');
+      check('the isolated runtime keeps the declarative shim and gains no handler authority', after.ad === 'none' && after.root === 0, after);
       const popup = await allShims();
       await popup.waitForSelector(`${switchOf('Tidy fixture')}[aria-checked="true"]`);
       await popup.click(switchOf('Tidy fixture'));
       const tidyOff = await settle(() => applyView(declarativePage), (v) => v.ad !== 'none');
-      check('disabling the declarative shim removes its output there (the retired runtime kept nothing)', tidyOff.ad !== 'none' && tidyOff.root === 1, tidyOff);
+      check('disabling the declarative shim removes its output there', tidyOff.ad !== 'none' && tidyOff.root === 0, tidyOff);
       await popup.waitForSelector(`${switchOf('Tidy fixture')}[aria-checked="false"]`);
       await popup.click(switchOf('Tidy fixture'));
       await settle(() => applyView(declarativePage), (v) => v.ad === 'none');
@@ -483,24 +480,21 @@ async function main(): Promise<void> {
     const page = await ctx.newPage();
     await page.goto(`${origin}/apply`);
     const v = await settle(() => applyView(page), (v) => v.ad === 'none' && v.root === 1);
-    check('a page loaded after the flip runs both shims (in the user-script world, on the navigation)', v.ad === 'none' && v.root === 1, v);
+    check('a page loaded after the flip runs the isolated and private shims side by side', v.ad === 'none' && v.root === 1, v);
     const dReg = Date.now() + 5000;
-    while (Date.now() < dReg && (await userScripts()).length !== 2) await sleep(100);
-    check('both are user scripts again and no content script is left', (await userScripts()).length === 2 && (await contentScripts()).length === 0);
+    while (Date.now() < dReg && ((await userScripts()).length !== 1 || (await contentScripts()).length !== 1)) await sleep(100);
+    check('the handler is a user script and the declarative shim stays a content script', (await userScripts()).length === 1 && (await contentScripts()).length === 1);
     await page.reload();
     const v2 = await settle(() => applyView(page), (v) => v.ad === 'none' && v.root === 1);
-    check('a reload runs them as user scripts', v2.ad === 'none' && v2.root === 1, v2);
+    check('a reload runs both in their separate worlds', v2.ad === 'none' && v2.root === 1, v2);
     await page.close();
-    const back = await applySettled((v) => v.root === 1 && v.ad === 'none');
-    check('the page still open from full mode, nudged over its port, runs the handler shim again', back.root === 1 && back.ad === 'none', back);
-    // The page loaded while user scripts were off ran an isolated-world
-    // runtime, which can never compile a handler: full mode retires it and
-    // the user-script runtime takes the page over, so the handler shim
-    // runs there too, and a shim enabled from the popup reaches it.
+    const back = await applySettled((v) => v.root === 0 && v.ad === 'none');
+    check('an already-open page keeps only the declarative shim until reload', back.root === 0 && back.ad === 'none', back);
+    const waiting = await applyView(declarativePage);
+    check('the page opened in declarative mode also waits for a private world', waiting.root === 0 && waiting.ad === 'none', waiting);
+    await declarativePage.reload();
     const handed = await settle(() => applyView(declarativePage), (v) => v.root === 1 && v.ad === 'none');
-    check('the page open from declarative mode is handed to a user-script runtime: the handler shim runs there without a reload', handed.root === 1 && handed.ad === 'none', handed);
-    const sheets = await declarativePage.evaluate(() => ({ marks: document.documentElement.getAttribute('data-shim-runtime') !== null, hide: document.querySelectorAll('style[data-shim]').length }));
-    check('one runtime holds the document', sheets.marks, sheets);
+    check('reload creates the handler shim\'s authenticated world', handed.root === 1 && handed.ad === 'none', handed);
     const popup = await allShims();
     await popup.waitForSelector(`${switchOf('Scripted fixture')}[aria-checked="true"]`);
     const toggleScripted = async (): Promise<void> => { await popup.click(switchOf('Scripted fixture')); };
@@ -509,8 +503,11 @@ async function main(): Promise<void> {
     check('disabling the handler shim from the popup reaches that page', off.root === 0 && off.ad === 'none', off);
     await popup.waitForSelector(`${switchOf('Scripted fixture')}[aria-checked="false"]`);
     await toggleScripted();
+    await sleep(500);
+    check('enabling it again waits for another page load', (await applyView(declarativePage)).root === 0);
+    await declarativePage.reload();
     const on = await settle(() => applyView(declarativePage), (v) => v.root === 1);
-    check('and enabling it again starts it there', on.root === 1 && on.ad === 'none', on);
+    check('and the next load starts it there', on.root === 1 && on.ad === 'none', on);
     await popup.close();
     await declarativePage.close();
   }
@@ -548,9 +545,8 @@ async function main(): Promise<void> {
     watch(ctx);
     ({ worker } = await workerOf(ctx));
     const d2 = Date.now() + 5000;
-    // The old content script is unregistered after the user scripts land, so wait for both.
-    while (Date.now() < d2 && ((await userScripts()).length !== 2 || (await contentScripts()).length !== 0)) await sleep(100);
-    check('toggle back on: both shims are user scripts again', (await userScripts()).length === 2 && (await contentScripts()).length === 0);
+    while (Date.now() < d2 && ((await userScripts()).length !== 1 || (await contentScripts()).length !== 1)) await sleep(100);
+    check('toggle back on: private and declarative registrations are both restored', (await userScripts()).length === 1 && (await contentScripts()).length === 1);
     const page2 = await ctx.newPage();
     await page2.goto(`${origin}/apply`);
     const v2 = await settle(() => applyView(page2), (v) => v.ad === 'none' && v.root === 1);

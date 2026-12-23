@@ -1,18 +1,17 @@
-// Vault shims and their worlds: where a shim that keeps secrets runs. A
-// vault shim is one whose spec declares a `secret` settings field. It never
-// shares the default user-script world, where every other shim's handlers
-// run and could read or forge its traffic: it gets a world of its own,
-// created only by a document_start registration (never injected into an
-// open document), and a per-registration token planted in that world, which
-// is the only way the worker tells its messages apart. Chrome's message
-// sender names no world.
+// Authenticated user-script worlds. Every shim that executes imported handler
+// source, and every vault shim that keeps secrets, gets a world of its own,
+// created only by a document_start registration. A per-registration token is
+// planted lexically in that world and is the only way the worker tells its
+// messages apart: Chrome's message sender names no world. Declarative-only
+// shims remain in the isolated content-script world, where imported code never
+// runs and tokenless messages can safely use the default principal.
 //
-// Chrome holds at most 10 user-script worlds in one document over its
-// lifetime, the default included, and an eleventh silently runs in the
-// default world: overflow fails open. So the number of vault registrations
-// that could match one URL is bounded at admission (MAX_VAULT_WORLDS_PER_PAGE)
-// over Chrome's own match patterns, conservatively: a shim is refused
-// rather than risk a document past the cap.
+// Chrome holds at most 10 user-script worlds in one document over its lifetime,
+// the default included, and an eleventh silently runs in the default world:
+// overflow fails open. So the number of private registrations that could
+// match one URL is bounded at admission (MAX_VAULT_WORLDS_PER_PAGE) over
+// Chrome's own match patterns, conservatively: a shim is refused rather than
+// risk losing its identity boundary.
 //
 // Pure, so a harness pins it; vault-sync.ts applies it.
 
@@ -20,11 +19,11 @@ import { secretSettingKeys } from '@shimbrowser/core/settings-schema';
 import type { SettingsDeclarer } from '@shimbrowser/core/settings-schema';
 import { USER_SCRIPT_WORLD_CSP } from './registration';
 
-/** Registration ids of vault scripts: never `shim:` ones, which the default-world sync owns. */
+/** Registration ids of authenticated private-world scripts. */
 export const VAULT_SCRIPT_PREFIX = 'shimv:';
-/** At most this many vault worlds in one document, so the default world plus these stays under Chrome's 10. */
+/** At most this many private worlds in one document, leaving room under Chrome's cap of 10. */
 export const MAX_VAULT_WORLDS_PER_PAGE = 8;
-/** The configuration every vault world gets: the default world's CSP, and messaging. */
+/** The configuration every private world gets: handler compilation and runtime messaging. */
 export const VAULT_WORLD_CSP = USER_SCRIPT_WORLD_CSP;
 
 /** Does the spec declare a secret? Read raw and defensively: a declaration that does not validate is still classified. */
@@ -119,7 +118,7 @@ export function admitVaultShims(candidates: readonly VaultCandidate[], max = MAX
   return { admitted: admitted.map((a) => a.id), refused };
 }
 
-/** What a vault world's runtime is planted with: its shim, its registration generation, and the token that proves both. */
+/** What a private world's runtime is planted with: its shim, generation, and token proving both. */
 export interface VaultBoot {
   shimId: string;
   generation: number;
@@ -130,7 +129,7 @@ export interface VaultBoot {
 export const VAULT_BOOT_PARAM = '__SHIM_VAULT__';
 
 /**
- * The vault runtime's source with its boot bound lexically: the token is a
+ * The private runtime's source with its boot bound lexically: the token is a
  * parameter of the closure the runtime runs in, never a global another
  * script in the world could read before the runtime captured it.
  */
@@ -140,12 +139,12 @@ export function vaultBootCode(runtimeSource: string, boot: VaultBoot): string {
 }
 
 /**
- * A vault registration: the shim's own world, and one code entry holding the
+ * A private registration: the shim's own world, and one code entry holding the
  * engine's source, then the runtime with its boot bound. Not the engine as a
  * file: Chrome injects only one of several user-script registrations that
  * share a file into a document (measured: two registrations with
  * `shim-core.page.js` in different worlds, and only the first runs), so a
- * vault world would silently get nothing beside the default world's.
+ * private world would silently get nothing beside another world's copy.
  */
 export interface VaultUserScriptRegistration {
   id: string;

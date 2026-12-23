@@ -69,7 +69,8 @@ console.log('a shim\'s status, most pressing first:');
   check('off', st({ enabled: false }).bucket === 'off' && st({ enabled: false }).text === 'Off');
   check('needs user scripts beats off', st({ needsFullMode: true, enabled: false }).text === 'Can’t run: needs user scripts');
   check('off beats needing setup', st({ enabled: false, needsSetup: true, setupNeed: 'key' }).bucket === 'off');
-  check('overlapping vault shims are blocked', st({ vault: { overlapping: ['X'] } }).tone === 'blocked');
+  check('overlapping private-world shims are blocked', st({ vault: { overlapping: ['X'] } }).tone === 'blocked'
+    && st({ vault: { overlapping: ['X'] } }).text === 'Not running: too many shims that run code here');
   check('a missing key', st({ needsSetup: true, setupNeed: 'key' }).text === 'Needs your API key');
   check('a missing setting', st({ needsSetup: true, setupNeed: 'settings' }).text === 'Needs setup');
   check('setup beats the vault', st({ needsSetup: true, setupNeed: 'key', waitingForVault: true }).bucket === 'setup');
